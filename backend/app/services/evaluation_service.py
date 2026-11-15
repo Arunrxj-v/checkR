@@ -149,21 +149,49 @@ async def _supersede_previous(db: AsyncSession, answer_id: uuid.UUID) -> None:
 
 
 async def _ocr_provenance(
-    db: AsyncSession, answer_id: uuid.UUID
+    db: AsyncSession, answer: Answer
 ) -> tuple[str | None, datetime | None]:
     """The OCR model that produced this answer's text, and when it finished.
 
-    Walks the answer's regions to the page OCR results. Returns
-    ``(None, None)`` when no OCR row exists (e.g. seeded answers).
+    Resolves the answer's page mapping (detected regions first, then the
+    recorded ``source_pages`` fallback) and takes the newest OCR result on
+    those pages. Returns ``(None, None)`` when no OCR row exists (e.g. seeded
+    evaluations).
     """
     from app.models.answer import OCRResult
+    from app.services.page_mapping import build_answer_page_mapping
+
+    pages = (
+        (
+            await db.execute(
+                select(SubmissionPage)
+                .where(SubmissionPage.submission_id == answer.submission_id)
+                .order_by(SubmissionPage.page_number)
+            )
+        )
+        .scalars()
+        .all()
+    )
+    regions = (
+        (
+            await db.execute(
+                select(AnswerRegion).where(AnswerRegion.answer_id == answer.id)
+            )
+        )
+        .scalars()
+        .all()
+    )
+    mapping = build_answer_page_mapping(
+        regions=regions, pages=pages, detection_meta=answer.detection_meta
+    )
+    page_ids = [page.page_id for page in mapping.pages]
+    if not page_ids:
+        return None, None
 
     row = (
         await db.execute(
             select(OCRResult.model, OCRResult.created_at)
-            .join(SubmissionPage, OCRResult.page_id == SubmissionPage.id)
-            .join(AnswerRegion, AnswerRegion.page_id == SubmissionPage.id)
-            .where(AnswerRegion.answer_id == answer_id)
+            .where(OCRResult.page_id.in_(page_ids))
             .order_by(OCRResult.created_at.desc())
             .limit(1)
         )
@@ -279,7 +307,7 @@ async def evaluate_answer(
     sanitized = validation.result
     level = level_for(sanitized.confidence)
 
-    ocr_model, ocr_completed_at = await _ocr_provenance(db, answer.id)
+    ocr_model, ocr_completed_at = await _ocr_provenance(db, answer)
 
     await _supersede_previous(db, answer.id)
 

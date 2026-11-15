@@ -78,6 +78,33 @@ def test_negative_marks_are_clamped():
     assert all(c.awarded_marks >= 0 for c in validation.result.criteria)
 
 
+def test_partial_award_without_evidence_is_flagged_not_invented():
+    result = _result(
+        criteria=[
+            CriterionOutcome(name="A", max_marks=3, awarded_marks=1, satisfied=True),
+        ]
+    )
+    validation = validate_evaluation(result, max_marks=3.0)
+    assert validation.result.criteria[0].evidence == []
+    assert any("without cited evidence" in f for f in validation.result.flags)
+
+
+def test_evidence_on_a_zero_award_is_dropped():
+    result = _result(
+        criteria=[
+            CriterionOutcome(
+                name="A",
+                max_marks=3,
+                awarded_marks=0,
+                satisfied=False,
+                evidence=["The student did not provide this."],
+            ),
+        ]
+    )
+    validation = validate_evaluation(result, max_marks=3.0)
+    assert validation.result.criteria[0].evidence == []
+
+
 def test_low_confidence_is_flagged_for_review():
     validation = validate_evaluation(_result(confidence=0.3), max_marks=10.0)
     assert validation.result.confidence == 0.3

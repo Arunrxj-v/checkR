@@ -237,6 +237,69 @@ async def test_health_never_claims_ready_from_existence(
 
 
 # --------------------------------------------------------------------------- #
+# Single-inference slot: `processing` must never look `ready`
+# --------------------------------------------------------------------------- #
+async def test_settings_reports_processing_while_a_job_is_running(
+    client, db, monkeypatch, teacher_headers
+):
+    """A running pipeline job makes both models busy — not `ready`, not `error`."""
+    from app.db.enums import JobStatus, JobType
+    from app.models.job import ProcessingJob
+
+    db.add(
+        ProcessingJob(
+            job_type=JobType.PROCESS_SUBMISSION,
+            status=JobStatus.RUNNING,
+        )
+    )
+    await db.flush()
+
+    provider = make_ollama(tags_ok)
+    monkeypatch.setattr("app.api.routes.system.get_provider", lambda: provider)
+    try:
+        resp = await client.get("/api/settings", headers=teacher_headers)
+    finally:
+        await provider.aclose()
+
+    ai = resp.json()["ai"]
+    assert ai["status"] == "processing"
+    assert ai["available"] is False
+    assert "inference job is running" in ai["detail"].lower()
+    # Each model reports its own state for the Settings screen.
+    assert ai["models"]["ocr"]["status"] == "processing"
+    assert ai["models"]["evaluation"]["status"] == "processing"
+
+
+async def test_probe_skips_inference_when_the_slot_is_busy(
+    client, monkeypatch, teacher_headers
+):
+    """A probe must not load a model on top of a running job."""
+    seen: list[httpx.Request] = []
+
+    def handler(request: httpx.Request) -> httpx.Response:
+        seen.append(request)
+        return tags_ok(request)
+
+    provider = make_ollama(handler)
+    monkeypatch.setattr("app.api.routes.system.get_provider", lambda: provider)
+
+    async def busy() -> bool:
+        return False
+
+    monkeypatch.setattr("app.db.advisory.try_inference_slot", busy)
+    try:
+        resp = await client.post(
+            "/api/system/ai/probe?force=true", headers=teacher_headers
+        )
+    finally:
+        await provider.aclose()
+
+    assert resp.status_code == 200
+    assert [r for r in seen if r.url.path == "/api/chat"] == []
+    assert resp.json()["ai"]["status"] in {"connected", "processing"}
+
+
+# --------------------------------------------------------------------------- #
 # Factory: mock is refused outside the test suite
 # --------------------------------------------------------------------------- #
 def test_factory_refuses_mock_outside_tests(monkeypatch):

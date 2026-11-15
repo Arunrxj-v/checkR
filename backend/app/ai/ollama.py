@@ -93,7 +93,8 @@ UNAVAILABLE_MESSAGE = (
 def display_name_for(model: str) -> str:
     """Human label for a model, e.g. ``gemma3:4b`` -> ``Gemma 3 4B · Local``."""
     base, _, tag = (model or "").partition(":")
-    pretty = re.sub(r"(\d+)$", r" \1", base).strip()
+    # "gemma3" -> "gemma 3"; numbered versions keep their dot ("qwen2.5").
+    pretty = re.sub(r"(?<=[A-Za-z])(\d)", r" \1", base).strip()
     pretty = pretty[:1].upper() + pretty[1:] if pretty else base
     if tag and tag != "latest":
         return f"{pretty} {tag.upper()} · Local"
