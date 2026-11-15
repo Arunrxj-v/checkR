@@ -175,6 +175,11 @@ def validate_evaluation(
         needs_review = bool(crit.needs_human_review)
         if needs_review:
             criteria_need_review = True
+        # Evidence justifies an award; a criterion worth zero cannot have any.
+        # Small models sometimes put an explanation there — drop it rather than
+        # showing a "quote" that did not justify marks.
+        if awarded <= 0 and evidence:
+            evidence = []
         # A partial award must be backed by quoted evidence from the answer.
         # Never invent evidence to satisfy the rule — flag it for a human.
         if 0 < awarded < criterion_max and not evidence:

@@ -507,18 +507,19 @@ same typed result, so the rest of the system is provider-agnostic.
 | `anthropic` | Claude models |
 | `local` | Any OpenAI-compatible endpoint via `AI_BASE_URL` (e.g. Ollama, vLLM) |
 
-Prompts are versioned modules under `backend/app/prompts/` — one for OCR plus one
-per answer type (`theory_v1`, `numerical_v1`, `programming_v1`, `diagram_v1`), with a
-shared engine version. Every evaluation row records the **provider, model, prompt
-version and engine version** that produced it, and the UI shows that provenance, so
-a mark can always be traced back to exactly how it was produced.
+Prompts are versioned modules under `backend/app/prompts/` — `handwriting_v3` for
+OCR plus one per answer type (`theory_v2`, `numerical_v2`, `programming_v2`,
+`diagram_v2`), with a shared engine version. Every evaluation row records the
+**provider, OCR model, evaluation model, prompt version and engine version** that
+produced it, and the UI shows that provenance, so a mark can always be traced
+back to exactly how it was produced.
 
 Switching provider is configuration only:
 
 ```bash
 AI_PROVIDER=local           # any OpenAI-compatible local server
 AI_BASE_URL=http://localhost:11434/v1
-AI_MODEL=gemma3:4b
+AI_MODEL=<served-model-name>
 ```
 
 ---
@@ -742,12 +743,17 @@ until the server has answered.
 
 ```bash
 cd backend
-.venv/bin/python -m pytest -q          # 125 tests
+.venv/bin/python -m pytest -q          # 208 tests (real-model tests skip if Ollama is absent)
 .venv/bin/ruff check app tests         # lint (also run in CI)
 
 cd ../frontend
-npm test                               # vitest — viewer navigation + sign-in policy
+npm test                               # 41 tests — vitest
 ```
+
+`backend/tests/test_ollama_integration.py` runs the *real* dual-model pipeline
+(Qwen3-VL OCR → Qwen2.5 evaluation) against the local Ollama server and is
+skipped automatically when Ollama or either model is unavailable. Force-skip it
+with `CHECKR_SKIP_OLLAMA_TESTS=1`.
 
 The suite covers auth and ownership, the upload/processing pipeline, OCR and
 evaluation validation, segmentation, the answer → manuscript-page mapping (at the

@@ -162,19 +162,25 @@ async def get_answer(answer: OwnedAnswer, db: DbSession) -> AnswerDetail:
         for c in answer.question.criteria
     ]
     detail.evaluation = _evaluation_out(evaluation) if evaluation else None
-    detail.ocr = await _ocr_out(db, answer)
+    detail.ocr = await _ocr_out(db, mapping)
     detail.reviews = [ReviewOut.model_validate(r) for r in sorted(answer.reviews, key=lambda r: r.created_at, reverse=True)]
     return detail
 
 
-async def _ocr_out(db: DbSession, answer: Answer) -> OCRProvenanceOut | None:
-    """OCR provenance for this answer's transcription (newest page result)."""
+async def _ocr_out(db: DbSession, mapping) -> OCRProvenanceOut | None:
+    """OCR provenance for this answer's transcription (newest mapped page).
+
+    Uses the answer's resolved page mapping rather than only its overlay
+    regions: an answer detected without bounding boxes still maps to pages,
+    and its transcription came from those pages' OCR.
+    """
+    page_ids = [page.page_id for page in mapping.pages]
+    if not page_ids:
+        return None
     row = (
         await db.execute(
             select(OCRResult)
-            .join(SubmissionPage, OCRResult.page_id == SubmissionPage.id)
-            .join(AnswerRegion, AnswerRegion.page_id == SubmissionPage.id)
-            .where(AnswerRegion.answer_id == answer.id)
+            .where(OCRResult.page_id.in_(page_ids))
             .order_by(OCRResult.created_at.desc())
             .limit(1)
         )

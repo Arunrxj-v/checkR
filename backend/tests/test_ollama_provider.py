@@ -126,6 +126,10 @@ def evaluation_context() -> EvaluationContext:
 # --------------------------------------------------------------------------- #
 def test_display_name_is_human_readable():
     assert display_name_for("gemma3:4b") == "Gemma 3 4B · Local"
+    assert display_name_for("qwen2.5:1.5b") == "Qwen 2.5 1.5B · Local"
+    assert display_name_for("qwen3-vl:2b-instruct-q4_K_M") == (
+        "Qwen 3-vl 2B-INSTRUCT-Q4_K_M · Local"
+    )
     assert display_name_for("llava") == "Llava · Local"
 
 
