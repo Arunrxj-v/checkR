@@ -10,11 +10,12 @@ import { ProgressBar } from "@/components/ui/ProgressBar";
 import { Skeleton, Spinner } from "@/components/ui/Spinner";
 import { StatusBadge } from "@/components/ui/StatusBadge";
 import { useToast } from "@/components/ui/Toaster";
-import { answerApi, examApi, resultApi, submissionApi } from "@/lib/api";
+import { answerApi, examApi, reviewApi, submissionApi } from "@/lib/api";
 import {
   answerPageChip,
   answerPageNumbers,
   compactPageNumbers,
+  nextAnswerIndex,
   regionBounds,
   resolveViewerTarget,
   stepViewerPage,
@@ -86,6 +87,10 @@ export function EvaluationWorkspace() {
   const answers = useMemo(
     () => (answersQuery.data ?? []).slice().sort((a, b) => a.order_index - b.order_index),
     [answersQuery.data],
+  );
+  const roster = useMemo(
+    () => (reviewOnly ? answers.filter((a) => a.is_flagged || !a.is_reviewed) : answers),
+    [answers, reviewOnly],
   );
 
   const siblingsQuery = useQuery({
@@ -226,15 +231,36 @@ export function EvaluationWorkspace() {
     [answers, setSearchParams],
   );
 
+  const advanceAfterReview = useCallback(
+    (currentId: string) => {
+      const next = nextAnswerIndex({
+        answers,
+        currentId,
+        roster: reviewOnly ? roster : null,
+      });
+      if (next != null) selectAnswer(next);
+    },
+    [answers, reviewOnly, roster, selectAnswer],
+  );
+
   const reviewMutation = useMutation({
-    mutationFn: (payload: { action: string; teacher_score?: number; comment?: string; reason?: string }) =>
-      answerApi.review(activeAnswer!.id, payload),
-    onSuccess: (updated) => {
+    mutationFn: ({
+      advance: _advance,
+      ...payload
+    }: {
+      action: string;
+      teacher_score?: number;
+      comment?: string;
+      reason?: string;
+      advance?: boolean;
+    }) => answerApi.review(activeAnswer!.id, payload),
+    onSuccess: (updated, variables) => {
       void queryClient.invalidateQueries({ queryKey: ["answers", submissionId] });
       void queryClient.invalidateQueries({ queryKey: ["answer", updated.id] });
       void queryClient.invalidateQueries({ queryKey: ["submission", submissionId] });
       void queryClient.invalidateQueries({ queryKey: ["result", submissionId] });
       notify("Decision recorded", { tone: "verified" });
+      if (variables.advance) advanceAfterReview(updated.id);
     },
     onError: (err) => notify("Could not record decision", { tone: "critical", detail: errorText(err) }),
   });
@@ -293,17 +319,23 @@ export function EvaluationWorkspace() {
     pagesMutation.mutate(numbers);
   }, [pagesDraft, notify, pagesMutation]);
 
-  const finalizeMutation = useMutation({
-    mutationFn: () => resultApi.finalize(submissionId),
+  const submitReviewMutation = useMutation({
+    mutationFn: () => reviewApi.submit(submissionId),
     onSuccess: (result) => {
-      notify("Sheet finalised", {
+      notify("Review submitted", {
         tone: "verified",
-        detail: `${result.final_total_marks.toFixed(1)} / ${result.max_total_marks.toFixed(0)} (${result.reviewed_count}/${result.total_answers} reviewed).`,
+        detail: `${result.teacher_total.toFixed(1)} marks recorded across ${result.answer_count} answer${result.answer_count === 1 ? "" : "s"}.`,
       });
       void queryClient.invalidateQueries({ queryKey: ["submission", submissionId] });
-      navigate(`/submissions/${submissionId}`);
+      void queryClient.invalidateQueries({ queryKey: ["answers", submissionId] });
+      void queryClient.invalidateQueries({ queryKey: ["reviews", "queue"] });
+      navigate("/");
     },
-    onError: (err) => notify("Cannot finalise yet", { tone: "review", detail: errorText(err) }),
+    onError: (err) =>
+      notify("Review not submitted", {
+        tone: "review",
+        detail: errorText(err),
+      }),
   });
 
   const recordDecision = useCallback(() => {
@@ -319,6 +351,7 @@ export function EvaluationWorkspace() {
       teacher_score: matchesSuggestion ? undefined : value,
       comment: note.trim() || undefined,
       reason: matchesSuggestion ? undefined : note.trim() || undefined,
+      advance: true,
     });
   }, [awarded, detail, note, notify, reviewMutation]);
 
@@ -370,10 +403,6 @@ export function EvaluationWorkspace() {
   }, [flag, goNext, goPrev, recordDecision]);
 
   const reviewedCount = answers.filter((a) => a.is_reviewed).length;
-  const roster = useMemo(
-    () => (reviewOnly ? answers.filter((a) => a.is_flagged || !a.is_reviewed) : answers),
-    [answers, reviewOnly],
-  );
 
   const runningTotal = useMemo(
     () => answers.reduce((sum, a) => sum + (a.final_score ?? a.ai_score ?? 0), 0),
@@ -584,24 +613,6 @@ export function EvaluationWorkspace() {
               </span>
               <span className="font-mono text-label-sm text-desk-muted">/ {maxTotal.toFixed(1)}</span>
             </div>
-            <button
-              type="button"
-              onClick={() => finalizeMutation.mutate()}
-              disabled={finalizeMutation.isPending || reviewedCount < answers.length}
-              className="flex min-h-[2rem] items-center gap-1.5 rounded bg-primary-fixed px-3 text-body-sm font-semibold text-on-primary-fixed transition-colors hover:bg-primary-fixed-dim disabled:cursor-not-allowed disabled:opacity-45"
-              title={
-                reviewedCount < answers.length
-                  ? `${answers.length - reviewedCount} answers still need a teacher decision`
-                  : "Finalise this sheet"
-              }
-            >
-              {finalizeMutation.isPending ? (
-                <Spinner className="h-3.5 w-3.5" />
-              ) : (
-                <Icon name="task_alt" className="text-[16px]" />
-              )}
-              Finalise
-            </button>
           </div>
         </header>
 
@@ -1282,6 +1293,24 @@ export function EvaluationWorkspace() {
                 </button>
               </div>
 
+              <button
+                type="button"
+                onClick={() => submitReviewMutation.mutate()}
+                disabled={submitReviewMutation.isPending}
+                className="mt-2 flex h-10 w-full items-center justify-center gap-2 rounded border border-verified-border bg-verified-bg px-3 text-body-sm font-semibold text-verified-fg transition-colors hover:bg-verified-bg/80 disabled:cursor-not-allowed disabled:opacity-50"
+                title="Submit this script's review and return to the evaluation queue"
+              >
+                {submitReviewMutation.isPending ? (
+                  <Spinner className="h-3.5 w-3.5 border-verified-fg/40 border-t-verified-fg" />
+                ) : (
+                  <Icon name="task" className="text-[16px]" />
+                )}
+                {submitReviewMutation.isPending ? "Submitting review…" : "Submit review"}
+              </button>
+              <p className="mt-1.5 text-center font-mono text-[10px] text-on-surface-variant">
+                {reviewedCount}/{answers.length} answers reviewed · submit returns to the queue
+              </p>
+
               <div className="mt-2 flex flex-wrap items-center justify-between gap-2 border-t border-outline-variant pt-2 font-mono text-[10px] text-on-surface-variant">
                 <span>
                   <strong className="text-primary">[A]</strong> record ·{" "}
@@ -1469,21 +1498,13 @@ function Provenance({ evaluation }: { evaluation: Evaluation }) {
             <span className="text-outline">{label}</span>
             <span className="truncate text-right" title={value}>
               {value}
-              {label === "provider" && evaluation.is_mock ? " (seed)" : ""}
             </span>
           </Fragment>
         ))}
       </div>
-      {evaluation.is_mock ? (
-        <p className="border-y border-review-border bg-review-bg px-2 py-1.5 text-[11px] leading-4 text-review-fg">
-          Seeded demo data — not produced by live AI inference. Evaluate a real upload to see
-          model results.
-        </p>
-      ) : (
-        <p className="border-y border-outline-variant px-2 py-1.5 text-[11px] leading-4 text-on-surface-variant">
-          Proposed marks from local inference — the teacher&apos;s decision is final.
-        </p>
-      )}
+      <p className="border-y border-outline-variant px-2 py-1.5 text-[11px] leading-4 text-on-surface-variant">
+        Proposed marks from local inference — the teacher&apos;s decision is final.
+      </p>
     </section>
   );
 }

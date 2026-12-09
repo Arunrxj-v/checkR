@@ -5,18 +5,37 @@ import type {
   Answer,
   AnswerDetail,
   AppSettings,
+  Assignment,
+  AssignmentRole,
   AuditLogEntry,
   AuthEnvironment,
+  Batch,
+  BatchDetail,
+  BatchException,
+  BatchManifestEntry,
+  BatchProgress,
+  BatchScriptUpdate,
   Evaluation,
   Exam,
   ExamDetail,
+  ExamPapers,
   ExamResultOverview,
   ExamStats,
   Health,
   Job,
   Page,
+  PaperKind,
+  PaperUploadResult,
+  Publication,
   Question,
+  Revaluation,
   Review,
+  ReviewQueueItem,
+  ReviewSubmitResult,
+  RubricDraft,
+  RubricExtraction,
+  RubricVersion,
+  StudentResult,
   Submission,
   SubmissionDetail,
   SubmissionResult,
@@ -210,7 +229,7 @@ export async function apiRequest<T>(path: string, options: RequestOptions = {}):
 // Auth
 // --------------------------------------------------------------------------- //
 export const authApi = {
-  /** Public: read before anyone signs in (demo hint + registration policy). */
+  /** Public: read before anyone signs in (registration policy only). */
   environment: (signal?: AbortSignal) =>
     apiRequest<AuthEnvironment>("/auth/environment", { signal, noRetry: true }),
   login: (email: string, password: string) =>
@@ -258,10 +277,13 @@ export interface ExamInput {
   subject_code?: string | null;
   course?: string | null;
   academic_year?: string | null;
+  semester?: string | null;
   exam_date?: string | null;
   duration_minutes?: number | null;
   instructions?: string | null;
   status?: Exam["status"];
+  processing_policy?: Exam["processing_policy"];
+  blind_first_default?: boolean;
 }
 
 export const examApi = {
@@ -276,12 +298,82 @@ export const examApi = {
   stats: (id: string, signal?: AbortSignal) => apiRequest<ExamStats>(`/exams/${id}/stats`, { signal }),
   questions: (id: string) => apiRequest<Question[]>(`/exams/${id}/questions`),
 
+  /** Lock the live rubric, snapshotting an immutable version server-side. */
+  lockRubric: (id: string) =>
+    apiRequest<RubricVersion>(`/exams/${id}/rubric/lock`, { method: "POST" }),
+  rubricVersions: (id: string, signal?: AbortSignal) =>
+    apiRequest<RubricVersion[]>(`/exams/${id}/rubric/versions`, { signal }),
+  /** Re-open editing as a new draft version (409 while a batch is active). */
+  newRubricVersion: (id: string) =>
+    apiRequest<RubricVersion>(`/exams/${id}/rubric/new-version`, { method: "POST" }),
+
+  /** Official question paper / answer key metadata. */
+  papers: (id: string, signal?: AbortSignal) =>
+    apiRequest<ExamPapers>(`/exams/${id}/papers`, { signal }),
+  uploadPaper: (id: string, kind: PaperKind, file: File) => {
+    const form = new FormData();
+    form.append("file", file);
+    return apiRequest<PaperUploadResult>(`/exams/${id}/papers`, {
+      method: "POST",
+      formData: form,
+      query: { kind },
+    });
+  },
+
   createQuestion: (examId: string, payload: QuestionPayload) =>
     apiRequest<Question>(`/exams/${examId}/questions`, { method: "POST", body: payload }),
   updateQuestion: (questionId: string, payload: Partial<QuestionPayload>) =>
     apiRequest<Question>(`/questions/${questionId}`, { method: "PATCH", body: payload }),
   removeQuestion: (questionId: string) =>
     apiRequest<{ detail: string }>(`/questions/${questionId}`, { method: "DELETE" }),
+};
+
+/** Alias used by the exam detail paper panel. */
+export const paperApi = {
+  metadata: examApi.papers,
+  upload: examApi.uploadPaper,
+};
+
+// --------------------------------------------------------------------------- //
+// Official-paper rubric extraction
+// --------------------------------------------------------------------------- //
+export const extractionApi = {
+  start: (examId: string) =>
+    apiRequest<RubricExtraction>(`/exams/${examId}/extractions`, { method: "POST" }),
+  list: (examId: string, signal?: AbortSignal) =>
+    apiRequest<RubricExtraction[]>(`/exams/${examId}/extractions`, { signal }),
+  get: (examId: string, extractionId: string, signal?: AbortSignal) =>
+    apiRequest<RubricExtraction>(`/exams/${examId}/extractions/${extractionId}`, { signal }),
+  update: (examId: string, extractionId: string, draft: RubricDraft) =>
+    apiRequest<RubricExtraction>(`/exams/${examId}/extractions/${extractionId}`, {
+      method: "PATCH",
+      body: { draft },
+    }),
+  apply: (
+    examId: string,
+    extractionId: string,
+    options: { accept_warnings: boolean; replace_existing: boolean },
+  ) =>
+    apiRequest<RubricExtraction>(`/exams/${examId}/extractions/${extractionId}/apply`, {
+      method: "POST",
+      body: options,
+    }),
+  discard: (examId: string, extractionId: string) =>
+    apiRequest<RubricExtraction>(`/exams/${examId}/extractions/${extractionId}/discard`, {
+      method: "POST",
+    }),
+};
+
+// --------------------------------------------------------------------------- //
+// Assignments
+// --------------------------------------------------------------------------- //
+export const assignmentApi = {
+  list: (examId: string, signal?: AbortSignal) =>
+    apiRequest<Assignment[]>(`/exams/${examId}/assignments`, { signal }),
+  create: (examId: string, payload: { user_id: string; role: AssignmentRole }) =>
+    apiRequest<Assignment>(`/exams/${examId}/assignments`, { method: "POST", body: payload }),
+  remove: (examId: string, assignmentId: string) =>
+    apiRequest<void>(`/exams/${examId}/assignments/${assignmentId}`, { method: "DELETE" }),
 };
 
 export interface QuestionPayload {
@@ -387,6 +479,45 @@ export const answerApi = {
 };
 
 // --------------------------------------------------------------------------- //
+// Batch intake
+// --------------------------------------------------------------------------- //
+export const batchApi = {
+  create: (examId: string, name: string) =>
+    apiRequest<Batch>(`/exams/${examId}/batches`, { method: "POST", body: { name } }),
+  list: (examId: string, signal?: AbortSignal) =>
+    apiRequest<Batch[]>(`/exams/${examId}/batches`, { signal }),
+  get: (batchId: string, signal?: AbortSignal) =>
+    apiRequest<BatchDetail>(`/batches/${batchId}`, { signal }),
+  progress: (batchId: string, signal?: AbortSignal) =>
+    apiRequest<BatchProgress>(`/batches/${batchId}/progress`, { signal }),
+  uploadScripts: (batchId: string, files: File[], manifest: BatchManifestEntry[]) => {
+    const form = new FormData();
+    for (const file of files) form.append("files", file);
+    form.append("manifest", JSON.stringify(manifest));
+    return apiRequest<BatchDetail>(`/batches/${batchId}/scripts`, {
+      method: "POST",
+      formData: form,
+    });
+  },
+  updateScript: (batchId: string, scriptId: string, payload: BatchScriptUpdate) =>
+    apiRequest<BatchDetail>(`/batches/${batchId}/scripts/${scriptId}`, {
+      method: "PATCH",
+      body: payload,
+    }),
+  deleteScript: (batchId: string, scriptId: string) =>
+    apiRequest<BatchDetail>(`/batches/${batchId}/scripts/${scriptId}`, { method: "DELETE" }),
+  submit: (batchId: string) =>
+    apiRequest<BatchDetail>(`/batches/${batchId}/submit`, { method: "POST" }),
+  retryScript: (batchId: string, scriptId: string) =>
+    apiRequest<BatchDetail>(`/batches/${batchId}/scripts/${scriptId}/retry`, { method: "POST" }),
+  resolveException: (batchId: string, exceptionId: string, resolutionNote: string) =>
+    apiRequest<BatchException>(`/batches/${batchId}/exceptions/${exceptionId}/resolve`, {
+      method: "POST",
+      body: { resolution_note: resolutionNote },
+    }),
+};
+
+// --------------------------------------------------------------------------- //
 // Results
 // --------------------------------------------------------------------------- //
 export const resultApi = {
@@ -397,6 +528,51 @@ export const resultApi = {
   reopen: (id: string) => apiRequest<SubmissionResult>(`/submissions/${id}/reopen`, { method: "POST" }),
   forExam: (examId: string, signal?: AbortSignal) =>
     apiRequest<ExamResultOverview>(`/exams/${examId}/results`, { signal }),
+};
+
+// --------------------------------------------------------------------------- //
+// Teacher review queue & explicit review submission
+// --------------------------------------------------------------------------- //
+export const reviewApi = {
+  queue: (signal?: AbortSignal) =>
+    apiRequest<ReviewQueueItem[]>("/reviews/queue", { signal }),
+  submit: (submissionId: string, note?: string) =>
+    apiRequest<ReviewSubmitResult>(`/submissions/${submissionId}/review/submit`, {
+      method: "POST",
+      body: note ? { note } : {},
+    }),
+};
+
+// --------------------------------------------------------------------------- //
+// Publication
+// --------------------------------------------------------------------------- //
+export const publicationApi = {
+  get: (examId: string, signal?: AbortSignal) =>
+    apiRequest<Publication>(`/exams/${examId}/publication`, { signal }),
+  publish: (examId: string, comment?: string) =>
+    apiRequest<Publication>(`/exams/${examId}/publish`, {
+      method: "POST",
+      body: comment ? { comment } : {},
+    }),
+  reopen: (examId: string, reason: string) =>
+    apiRequest<Publication>(`/exams/${examId}/publication/reopen`, {
+      method: "POST",
+      body: { reason },
+    }),
+};
+
+// --------------------------------------------------------------------------- //
+// Student results (published only)
+// --------------------------------------------------------------------------- //
+export const studentResultApi = {
+  list: (signal?: AbortSignal) => apiRequest<StudentResult[]>("/my/results", { signal }),
+  get: (examId: string, signal?: AbortSignal) =>
+    apiRequest<StudentResult>(`/my/results/${examId}`, { signal }),
+  requestRevaluation: (examId: string, reason: string) =>
+    apiRequest<Revaluation>(`/my/results/${examId}/revaluation`, {
+      method: "POST",
+      body: { reason },
+    }),
 };
 
 /** AuthImage path for a page scan (resolved through `apiUrl` when fetched). */

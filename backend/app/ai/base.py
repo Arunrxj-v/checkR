@@ -8,7 +8,7 @@ a code change. CheckR's production workflow runs on the local Ollama provider
 
 from __future__ import annotations
 
-from typing import Protocol, runtime_checkable
+from typing import Any, Protocol, runtime_checkable
 
 from app.ai.types import AnswerEvaluationResult, EvaluationContext, OCRPageResult
 
@@ -43,6 +43,20 @@ class AIProvider(Protocol):
         prompt_version: str,
     ) -> AnswerEvaluationResult:
         """Grade one answer against one question's marking scheme."""
+        ...
+
+    async def extract_rubric(
+        self,
+        *,
+        system: str,
+        user: str,
+        images: list[bytes] | None = None,
+    ) -> dict[str, Any]:
+        """Return a strict JSON rubric draft for the supplied official papers.
+
+        This is a drafting operation only; callers must validate and stage the
+        result, never write questions directly.
+        """
         ...
 
     async def health(self) -> dict:

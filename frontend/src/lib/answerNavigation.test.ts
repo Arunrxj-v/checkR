@@ -14,6 +14,7 @@ import {
   answerPageNumbers,
   compactPageNumbers,
   formatPageNumbers,
+  nextAnswerIndex,
   regionBounds,
   resolveViewerTarget,
   stepViewerPage,
@@ -302,5 +303,27 @@ describe("page helpers", () => {
     expect(stepViewerPage({ pageNumbers: [2, 3], currentPage: 3, direction: 1 })).toBe(3);
     expect(stepViewerPage({ pageNumbers: [2, 3], currentPage: 2, direction: -1 })).toBe(2);
     expect(stepViewerPage({ pageNumbers: [], currentPage: 2, direction: 1 })).toBeNull();
+  });
+});
+
+
+describe("review advance", () => {
+  const answers = [{ id: "q1" }, { id: "q2" }, { id: "q3" }];
+
+  it("moves to the next answer in the full list", () => {
+    expect(nextAnswerIndex({ answers, currentId: "q1" })).toBe(1);
+    expect(nextAnswerIndex({ answers, currentId: "q2" })).toBe(2);
+  });
+
+  it("stays put at the last answer or when the current id is unknown", () => {
+    expect(nextAnswerIndex({ answers, currentId: "q3" })).toBeNull();
+    expect(nextAnswerIndex({ answers, currentId: "missing" })).toBeNull();
+  });
+
+  it("uses the visible roster when it contains the current answer", () => {
+    const roster = [{ id: "q1" }, { id: "q3" }];
+    expect(nextAnswerIndex({ answers, currentId: "q1", roster })).toBe(2);
+    // A current answer filtered out of the roster falls back to the full list.
+    expect(nextAnswerIndex({ answers, currentId: "q2", roster })).toBe(2);
   });
 });

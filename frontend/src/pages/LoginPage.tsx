@@ -22,9 +22,8 @@ export function LoginPage() {
   const [busy, setBusy] = useState(false);
   const [error, setError] = useState<string | null>(null);
 
-  // Public endpoint: whether account creation is offered and — in development
-  // only — which demo account is seeded. Production always returns null, so
-  // there is no demo credential anywhere in this bundle.
+  // Public endpoint: whether account creation is offered. There is no demo
+  // credential anywhere in this bundle.
   const environmentQuery = useQuery({
     queryKey: ["auth-environment"],
     queryFn: ({ signal }) => authApi.environment(signal),
@@ -32,7 +31,7 @@ export function LoginPage() {
     retry: false,
   });
 
-  const { mode, registrationEnabled, demoCredentials } = resolveLoginExperience(
+  const { mode, registrationEnabled } = resolveLoginExperience(
     environmentQuery.data,
     requestedMode,
   );
@@ -68,13 +67,6 @@ export function LoginPage() {
     } finally {
       setBusy(false);
     }
-  };
-
-  const useDemoCredentials = () => {
-    if (!demoCredentials) return;
-    setEmail(demoCredentials.email);
-    setPassword(demoCredentials.password);
-    setError(null);
   };
 
   return (
@@ -195,40 +187,19 @@ export function LoginPage() {
                 </button>
               </form>
 
-              {registrationEnabled || demoCredentials ? (
+              {registrationEnabled ? (
                 <div className="mt-space-lg flex flex-wrap items-center justify-between gap-space-sm border-t border-outline-variant pt-space-md">
-                  {registrationEnabled ? (
-                    <button
-                      type="button"
-                      className="text-label-md text-secondary hover:underline"
-                      onClick={() => {
-                        setRequestedMode(mode === "signin" ? "register" : "signin");
-                        setError(null);
-                      }}
-                    >
-                      {mode === "signin" ? "Create an account" : "I already have an account"}
-                    </button>
-                  ) : null}
-
-                  {demoCredentials ? (
-                    <button
-                      type="button"
-                      className="ml-auto text-label-sm text-outline hover:text-on-surface"
-                      onClick={useDemoCredentials}
-                    >
-                      Use demo credentials
-                    </button>
-                  ) : null}
+                  <button
+                    type="button"
+                    className="text-label-md text-secondary hover:underline"
+                    onClick={() => {
+                      setRequestedMode(mode === "signin" ? "register" : "signin");
+                      setError(null);
+                    }}
+                  >
+                    {mode === "signin" ? "Create an account" : "I already have an account"}
+                  </button>
                 </div>
-              ) : null}
-
-              {demoCredentials ? (
-                <p className="mt-space-md rounded border border-outline-variant bg-surface-container-low px-space-md py-space-sm text-body-sm text-on-surface-variant">
-                  <Icon name="info" className="mr-1 text-[14px] align-[-2px]" />
-                  Development seed account —{" "}
-                  <span className="font-mono">{demoCredentials.email}</span> /{" "}
-                  <span className="font-mono">{demoCredentials.password}</span>
-                </p>
               ) : null}
             </div>
           </main>

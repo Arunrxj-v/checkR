@@ -135,6 +135,7 @@ def validate_evaluation(
     *,
     max_marks: float,
     criteria_scheme: list[dict] | None = None,
+    transcript: str | None = None,
 ) -> EvaluationValidation:
     """Return a sanitised result plus any notes explaining the repairs made."""
     notes: list[str] = []
@@ -180,9 +181,36 @@ def validate_evaluation(
         # showing a "quote" that did not justify marks.
         if awarded <= 0 and evidence:
             evidence = []
-        # A partial award must be backed by quoted evidence from the answer.
-        # Never invent evidence to satisfy the rule — flag it for a human.
-        if 0 < awarded < criterion_max and not evidence:
+        # Every award must quote an exact substring of the stored transcript.
+        # Never invent evidence to satisfy the rule: zero the AI award and let
+        # the examiner override with a separate teacher score.
+        if awarded > 0 and transcript is not None:
+            if not evidence:
+                evidence_flags.append(
+                    f"Criterion '{crit.name}' was awarded without evidence; "
+                    "the AI award was zeroed for examiner review."
+                )
+                awarded = 0.0
+                is_valid = False
+            else:
+                valid_quotes = [quote for quote in evidence if quote in transcript]
+                invalid = [quote for quote in evidence if quote not in transcript]
+                if invalid:
+                    notes.append(
+                        f"Criterion '{crit.name}' cited evidence not found verbatim "
+                        "in the transcript; those quotes were discarded."
+                    )
+                if not valid_quotes:
+                    evidence_flags.append(
+                        f"Criterion '{crit.name}' had no verbatim evidence; "
+                        "the AI award was zeroed for examiner review."
+                    )
+                    awarded = 0.0
+                    is_valid = False
+                    evidence = []
+                else:
+                    evidence = valid_quotes
+        elif 0 < awarded < criterion_max and not evidence:
             evidence_flags.append(
                 f"Criterion '{crit.name}' received partial marks without cited "
                 "evidence — verify manually."
@@ -228,6 +256,13 @@ def validate_evaluation(
 
     if not clean_criteria and max_marks > 0:
         notes.append("The model returned no per-criterion breakdown.")
+        if awarded > 0:
+            notes.append(
+                "A positive total without a criteria breakdown has no evidence; "
+                "the AI award was zeroed for examiner review."
+            )
+            awarded = 0.0
+            is_valid = False
 
     # --- flags -------------------------------------------------------- #
     flags = list(dict.fromkeys(result.flags or []))

@@ -2,14 +2,17 @@ import { useQueries, useQuery } from "@tanstack/react-query";
 import { useMemo } from "react";
 import { Link, useNavigate } from "react-router-dom";
 
+import { useAuth } from "@/auth/AuthContext";
 import { PageContainer, PageHeader } from "@/components/layout/PageHeader";
 import { useCrumbs } from "@/components/layout/AppShell";
+import { EmptyState } from "@/components/ui/EmptyState";
 import { Icon } from "@/components/ui/Icon";
 import { ProgressBar } from "@/components/ui/ProgressBar";
 import { Skeleton } from "@/components/ui/Spinner";
 import { StatusBadge } from "@/components/ui/StatusBadge";
 import { examApi, submissionApi } from "@/lib/api";
 import { formatDate, formatPercent, pluralize } from "@/lib/format";
+import { canManageBatches, canManageExams, canSeeMarks } from "@/lib/navigation";
 import { isProcessing, submissionLabel, submissionTone } from "@/lib/status";
 import type { Exam, ExamStats, Page, Submission } from "@/lib/types";
 
@@ -43,6 +46,10 @@ function actionFor(stats: ExamStats | undefined): { label: string; to: string } 
 export function DashboardPage() {
   useCrumbs([{ label: "Dashboard" }]);
   const navigate = useNavigate();
+  const { user } = useAuth();
+  const marksVisible = canSeeMarks(user?.role);
+  const canCreateExam = canManageExams(user?.role);
+  const canImport = canManageBatches(user?.role);
 
   const examsQuery = useQuery({
     queryKey: ["exams", "dashboard"],
@@ -52,6 +59,7 @@ export function DashboardPage() {
   const submissionsQuery = useQuery({
     queryKey: ["submissions", "dashboard"],
     queryFn: () => submissionApi.list({ limit: 200 }),
+    enabled: marksVisible,
   });
 
   const examList = examsQuery.data?.items ?? [];
@@ -61,6 +69,7 @@ export function DashboardPage() {
       queryKey: ["exam-stats", exam.id],
       queryFn: () => examApi.stats(exam.id),
       staleTime: 30_000,
+      enabled: marksVisible,
     })),
   });
 
@@ -96,6 +105,33 @@ export function DashboardPage() {
   const loadingExams = examsQuery.isLoading;
   const loadingSubs = submissionsQuery.isLoading;
 
+  if (!marksVisible) {
+    return (
+      <PageContainer>
+        <PageHeader
+          title="Intake desk"
+          description="Upload and map answer-sheet batches. Marks and answer keys stay with the examination cell."
+          actions={
+            <Link to="/batches" className="btn-primary h-8 px-space-md text-label-md">
+              <Icon name="inventory_2" className="text-[16px]" />
+              Open batches
+            </Link>
+          }
+        />
+        <EmptyState
+          icon="inventory_2"
+          title="Upload answer sheets"
+          description="Create a batch against a locked examination, map each script to a student, and submit it for processing."
+          action={
+            <Link to="/batches" className="btn-secondary px-space-md py-1.5 text-label-md">
+              Go to batches
+            </Link>
+          }
+        />
+      </PageContainer>
+    );
+  }
+
   return (
     <PageContainer>
       <PageHeader
@@ -103,14 +139,18 @@ export function DashboardPage() {
         description="Active papers, review queues, and finalisation status across the desk."
         actions={
           <>
-            <Link to="/answer-sheets" className="btn-secondary h-8 px-space-md  text-label-md">
-              <Icon name="upload_file" className="text-[16px]" />
-              Import
-            </Link>
-            <Link to="/exams" className="btn-primary h-8 px-space-md  text-label-md">
-              <Icon name="add" className="text-[16px]" />
-              New Examination
-            </Link>
+            {canImport ? (
+              <Link to="/answer-sheets" className="btn-secondary h-8 px-space-md  text-label-md">
+                <Icon name="upload_file" className="text-[16px]" />
+                Import
+              </Link>
+            ) : null}
+            {canCreateExam ? (
+              <Link to="/exams" className="btn-primary h-8 px-space-md  text-label-md">
+                <Icon name="add" className="text-[16px]" />
+                New Examination
+              </Link>
+            ) : null}
           </>
         }
       />

@@ -1,0 +1,7 @@
+services:
+  backend:
+    environment:
+      OLLAMA_BASE_URL: http://100.103.46.28:11434
+  worker:
+    environment:
+      OLLAMA_BASE_URL: http://100.103.46.28:11434

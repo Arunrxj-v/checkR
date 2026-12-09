@@ -72,6 +72,15 @@ class OpenAIProvider:
             ) from exc
         return extract_json(text)
 
+    async def extract_rubric(
+        self,
+        *,
+        system: str,
+        user: str,
+        images: list[bytes] | None = None,
+    ) -> dict[str, Any]:
+        return await self._chat(system, user, images or [])
+
     async def transcribe_page(
         self,
         image_bytes: bytes,
@@ -119,6 +128,9 @@ class OpenAIProvider:
                     awarded_marks=c["awarded_marks"],
                     satisfied=c["satisfied"],
                     comment=c["comment"],
+                    evidence=c.get("evidence", []),
+                    missing_elements=c.get("missing_elements", []),
+                    needs_human_review=bool(c.get("needs_human_review", False)),
                 )
                 for c in criteria
             ],

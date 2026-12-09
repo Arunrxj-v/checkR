@@ -17,10 +17,184 @@ class StrEnum(_StrEnum):
 
 
 class UserRole(StrEnum):
-    ADMIN = "admin"
+    # Target institution roles.
+    PLATFORM_OPERATOR = "platform_operator"
+    INSTITUTION_ADMIN = "institution_admin"
+    EXAM_CELL = "exam_cell"
+    UPLOADER = "uploader"
     TEACHER = "teacher"
-    EVALUATOR = "evaluator"
+    CHIEF_EXAMINER = "chief_examiner"
+    AUDITOR = "auditor"
     STUDENT = "student"
+
+    # Legacy roles retained so existing rows, tests and deployments keep
+    # working. ``admin`` maps to institution administration + legacy exam
+    # ownership; ``evaluator`` is a teacher alias.
+    ADMIN = "admin"
+    EVALUATOR = "evaluator"
+
+
+#: Roles that may see examination content at all.
+EXAM_CONTENT_ROLES = {
+    UserRole.EXAM_CELL,
+    UserRole.UPLOADER,
+    UserRole.TEACHER,
+    UserRole.CHIEF_EXAMINER,
+    UserRole.AUDITOR,
+    UserRole.ADMIN,
+    UserRole.EVALUATOR,
+}
+
+#: Roles that may never see marks or answer text.
+NO_MARKS_ROLES = {
+    UserRole.PLATFORM_OPERATOR,
+    UserRole.INSTITUTION_ADMIN,
+    UserRole.UPLOADER,
+    UserRole.STUDENT,
+    UserRole.AUDITOR,
+}
+
+
+class RubricStatus(StrEnum):
+    DRAFT = "draft"
+    LOCKED = "locked"
+    SUPERSEDED = "superseded"
+
+
+class AssignmentRole(StrEnum):
+    UPLOADER = "uploader"
+    TEACHER = "teacher"
+    CHIEF_EXAMINER = "chief_examiner"
+
+
+class BatchStatus(StrEnum):
+    DRAFT = "draft"
+    SUBMITTED = "submitted"
+    INGESTING = "ingesting"
+    OCR_RUNNING = "ocr_running"
+    OCR_COMPLETE = "ocr_complete"
+    SEGMENTING = "segmenting"
+    EVALUATION_RUNNING = "evaluation_running"
+    EVALUATION_COMPLETE = "evaluation_complete"
+    READY_FOR_REVIEW = "ready_for_review"
+    TEACHER_REVIEW = "teacher_review"
+    REVIEW_COMPLETE = "review_complete"
+    RESULTS_READY = "results_ready"
+    PUBLISHED = "published"
+
+
+class ScriptStatus(StrEnum):
+    DRAFT = "draft"
+    SUBMITTED = "submitted"
+    INGESTING = "ingesting"
+    OCR_RUNNING = "ocr_running"
+    OCR_COMPLETE = "ocr_complete"
+    SEGMENTING = "segmenting"
+    EVALUATION_RUNNING = "evaluation_running"
+    EVALUATION_COMPLETE = "evaluation_complete"
+    READY_FOR_REVIEW = "ready_for_review"
+    TEACHER_REVIEW = "teacher_review"
+    REVIEW_COMPLETE = "review_complete"
+    RESULTS_READY = "results_ready"
+    PUBLISHED = "published"
+    EXCEPTION = "exception"
+
+
+_BATCH_PROGRESSION: tuple[BatchStatus, ...] = (
+    BatchStatus.DRAFT,
+    BatchStatus.SUBMITTED,
+    BatchStatus.INGESTING,
+    BatchStatus.OCR_RUNNING,
+    BatchStatus.OCR_COMPLETE,
+    BatchStatus.SEGMENTING,
+    BatchStatus.EVALUATION_RUNNING,
+    BatchStatus.EVALUATION_COMPLETE,
+    BatchStatus.READY_FOR_REVIEW,
+    BatchStatus.TEACHER_REVIEW,
+    BatchStatus.REVIEW_COMPLETE,
+    BatchStatus.RESULTS_READY,
+    BatchStatus.PUBLISHED,
+)
+
+_SCRIPT_PROGRESSION: tuple[ScriptStatus, ...] = (
+    ScriptStatus.DRAFT,
+    ScriptStatus.SUBMITTED,
+    ScriptStatus.INGESTING,
+    ScriptStatus.OCR_RUNNING,
+    ScriptStatus.OCR_COMPLETE,
+    ScriptStatus.SEGMENTING,
+    ScriptStatus.EVALUATION_RUNNING,
+    ScriptStatus.EVALUATION_COMPLETE,
+    ScriptStatus.READY_FOR_REVIEW,
+    ScriptStatus.TEACHER_REVIEW,
+    ScriptStatus.REVIEW_COMPLETE,
+    ScriptStatus.RESULTS_READY,
+    ScriptStatus.PUBLISHED,
+)
+
+
+def can_transition_batch(current: BatchStatus, target: BatchStatus) -> bool:
+    """Forward-only batch transitions; same-state is an idempotent no-op."""
+    if current == target:
+        return True
+    try:
+        return _BATCH_PROGRESSION.index(target) == _BATCH_PROGRESSION.index(current) + 1
+    except ValueError:
+        return False
+
+
+def can_transition_script(current: ScriptStatus, target: ScriptStatus) -> bool:
+    if current == target:
+        return True
+    if target == ScriptStatus.EXCEPTION:
+        return True
+    try:
+        return _SCRIPT_PROGRESSION.index(target) == _SCRIPT_PROGRESSION.index(current) + 1
+    except ValueError:
+        return False
+
+
+class ProcessingPolicy(StrEnum):
+    LOCAL_ONLY = "local_only"
+    HYBRID_OCR_LOCAL = "hybrid_ocr_local"
+    HYBRID_ESCALATION = "hybrid_escalation"
+    CLOUD_FULL = "cloud_full"
+
+
+class RubricExtractionStatus(StrEnum):
+    QUEUED = "queued"
+    EXTRACTING = "extracting"
+    PARSING = "parsing"
+    VALIDATING = "validating"
+    DRAFT_READY = "draft_ready"
+    FAILED = "failed"
+    APPLIED = "applied"
+    DISCARDED = "discarded"
+
+
+class PublicationStatus(StrEnum):
+    DRAFT = "draft"
+    PUBLISHED = "published"
+    REOPENED = "reopened"
+    SUPERSEDED = "superseded"
+
+
+class ExceptionStatus(StrEnum):
+    OPEN = "open"
+    RESOLVED = "resolved"
+    WAIVED = "waived"
+
+
+class TeacherSubmissionStatus(StrEnum):
+    IN_PROGRESS = "in_progress"
+    SUBMITTED = "submitted"
+
+
+class RevaluationStatus(StrEnum):
+    REQUESTED = "requested"
+    ACCEPTED = "accepted"
+    REJECTED = "rejected"
+    COMPLETED = "completed"
 
 
 class ExamStatus(StrEnum):
@@ -104,6 +278,7 @@ class JobType(StrEnum):
     EVALUATE_ANSWER = "evaluate_answer"
     EVALUATE_SUBMISSION = "evaluate_submission"
     GENERATE_RESULT = "generate_result"
+    EXTRACT_RUBRIC = "extract_rubric"
 
 
 class JobStatus(StrEnum):

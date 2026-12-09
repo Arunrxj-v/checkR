@@ -185,3 +185,102 @@ export function decisionTone(decision: ReviewDecision): Tone {
   if (decision === "flagged") return "review";
   return "neutral";
 }
+
+// --------------------------------------------------------------------------- //
+// Batch, script, rubric and publication states
+// --------------------------------------------------------------------------- //
+
+const BATCH_LABELS: Record<string, string> = {
+  draft: "Draft intake",
+  submitted: "Submitted",
+  ingesting: "Ingesting",
+  ocr_running: "Reading handwriting",
+  ocr_complete: "OCR complete",
+  segmenting: "Segmenting answers",
+  evaluation_running: "Evaluating",
+  evaluation_complete: "Evaluation complete",
+  ready_for_review: "Ready for review",
+  teacher_review: "In teacher review",
+  review_complete: "Review complete",
+  results_ready: "Results ready",
+  published: "Published",
+};
+
+const SCRIPT_LABELS: Record<string, string> = {
+  ...BATCH_LABELS,
+  exception: "Exception",
+};
+
+function fallbackLabel(status: string): string {
+  return status ? status.replace(/_/g, " ") : "Unknown";
+}
+
+export function batchLabel(status: string): string {
+  return BATCH_LABELS[status] ?? fallbackLabel(status);
+}
+
+export function batchTone(status: string): Tone {
+  if (status === "published" || status === "results_ready" || status === "review_complete") {
+    return "verified";
+  }
+  if (status === "exception") return "critical";
+  if (status === "ready_for_review" || status === "teacher_review") return "review";
+  if (status === "draft") return "neutral";
+  return "info";
+}
+
+export function scriptLabel(status: string): string {
+  return SCRIPT_LABELS[status] ?? fallbackLabel(status);
+}
+
+export function scriptTone(status: string): Tone {
+  return batchTone(status);
+}
+
+const RUBRIC_LABELS: Record<string, string> = {
+  draft: "Draft rubric",
+  locked: "Rubric locked",
+  superseded: "Superseded",
+};
+
+export function rubricLabel(status: string): string {
+  return RUBRIC_LABELS[status] ?? fallbackLabel(status);
+}
+
+export function rubricTone(status: string): Tone {
+  if (status === "locked") return "verified";
+  if (status === "draft") return "review";
+  return "neutral";
+}
+
+const PUBLICATION_LABELS: Record<string, string> = {
+  draft: "Not published",
+  published: "Published",
+  reopened: "Reopened",
+};
+
+export function publicationLabel(status: string): string {
+  return PUBLICATION_LABELS[status] ?? fallbackLabel(status);
+}
+
+export function publicationTone(status: string): Tone {
+  if (status === "published") return "verified";
+  if (status === "reopened") return "review";
+  return "neutral";
+}
+
+const EXCEPTION_LABELS: Record<string, string> = {
+  open: "Open",
+  resolved: "Resolved",
+  waived: "Waived",
+};
+
+export function exceptionLabel(status: string): string {
+  return EXCEPTION_LABELS[status] ?? fallbackLabel(status);
+}
+
+export function exceptionTone(status: string): Tone {
+  if (status === "resolved") return "verified";
+  if (status === "waived") return "neutral";
+  return "critical";
+}

@@ -27,11 +27,13 @@ async def record(
     old_value: dict[str, Any] | None = None,
     new_value: dict[str, Any] | None = None,
     reason: str | None = None,
+    institution_id: uuid.UUID | None = None,
 ) -> AuditLog:
     entry = AuditLog(
         actor_id=actor.id if actor else None,
         actor_email=actor.email if actor else None,
         actor_role=str(actor.role.value if actor and hasattr(actor.role, "value") else actor.role) if actor else None,
+        institution_id=institution_id or (actor.institution_id if actor else None),
         action=action,
         entity_type=entity_type,
         entity_id=entity_id,

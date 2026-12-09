@@ -1,3 +1,5 @@
+> **Historical note (2026-12):** the demo seed module and seeded account described in this document have been removed. CheckR no longer creates demo data on startup; use `backend/scripts/bootstrap_accounts.py` for local role accounts and `backend/scripts/reset_demo_data.py` to remove old demo rows.
+
 # CheckR — Replace Mock AI with Real Local Gemma 3 4B (Ollama)
 
 Implementation plan produced from a full audit of the existing codebase on

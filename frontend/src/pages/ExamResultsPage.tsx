@@ -1,17 +1,26 @@
-import { useQuery } from "@tanstack/react-query";
+import { useMutation, useQuery, useQueryClient } from "@tanstack/react-query";
+import { useState } from "react";
 import { Link, useParams } from "react-router-dom";
 
+import { useAuth } from "@/auth/AuthContext";
 import { useCrumbs } from "@/components/layout/AppShell";
 import { PageContainer, PageHeader } from "@/components/layout/PageHeader";
 import { EmptyState } from "@/components/ui/EmptyState";
 import { Icon } from "@/components/ui/Icon";
-import { Skeleton } from "@/components/ui/Spinner";
+import { Modal } from "@/components/ui/Modal";
+import { Skeleton, Spinner } from "@/components/ui/Spinner";
 import { StatusBadge } from "@/components/ui/StatusBadge";
 import { useToast } from "@/components/ui/Toaster";
-import { examApi, resultApi } from "@/lib/api";
-import { formatPercent } from "@/lib/format";
-import { submissionLabel, submissionTone } from "@/lib/status";
-import type { ExamResultOverview } from "@/lib/types";
+import { examApi, publicationApi, resultApi } from "@/lib/api";
+import { formatDateTime, formatPercent } from "@/lib/format";
+import { canPublishResults } from "@/lib/navigation";
+import {
+  publicationLabel,
+  publicationTone,
+  submissionLabel,
+  submissionTone,
+} from "@/lib/status";
+import type { ExamResultOverview, Publication } from "@/lib/types";
 
 import { errorText } from "./ExamsPage";
 
@@ -46,6 +55,8 @@ function downloadCsv(filename: string, rows: ExamResultOverview["rows"]) {
 export function ExamResultsPage() {
   const { examId = "" } = useParams();
   const { notify } = useToast();
+  const { user } = useAuth();
+  const canPublish = canPublishResults(user?.role);
 
   const examQuery = useQuery({ queryKey: ["exam", examId], queryFn: () => examApi.get(examId), enabled: Boolean(examId) });
 
@@ -87,6 +98,8 @@ export function ExamResultsPage() {
           </button>
         }
       />
+
+      {canPublish ? <PublicationPanel examId={examId} /> : null}
 
       {resultsQuery.isLoading ? (
         <>
@@ -171,6 +184,318 @@ export function ExamResultsPage() {
         </>
       )}
     </PageContainer>
+  );
+}
+
+function PublicationPanel({ examId }: { examId: string }) {
+  const queryClient = useQueryClient();
+  const { notify } = useToast();
+  const [publishOpen, setPublishOpen] = useState(false);
+  const [comment, setComment] = useState("");
+  const [reopenOpen, setReopenOpen] = useState(false);
+  const [reason, setReason] = useState("");
+  const [actionError, setActionError] = useState<string | null>(null);
+
+  const publicationQuery = useQuery({
+    queryKey: ["publication", examId],
+    queryFn: ({ signal }) => publicationApi.get(examId, signal),
+    enabled: Boolean(examId),
+  });
+
+  const publishMutation = useMutation({
+    mutationFn: (text?: string) => publicationApi.publish(examId, text),
+    onSuccess: (publication) => {
+      setPublishOpen(false);
+      setComment("");
+      setActionError(null);
+      void queryClient.invalidateQueries({ queryKey: ["publication", examId] });
+      void queryClient.invalidateQueries({ queryKey: ["exam", examId] });
+      void queryClient.invalidateQueries({ queryKey: ["exam-results", examId] });
+      notify(`Results published${publication.version ? ` · version ${publication.version}` : ""}`, {
+        tone: "verified",
+        detail: "Students can now see their own published result.",
+      });
+    },
+    onError: (err) => {
+      const detail = errorText(err);
+      setActionError(detail);
+      notify("Could not publish results", { tone: "critical", detail });
+    },
+  });
+
+  const reopenMutation = useMutation({
+    mutationFn: (text: string) => publicationApi.reopen(examId, text),
+    onSuccess: () => {
+      setReopenOpen(false);
+      setReason("");
+      setActionError(null);
+      void queryClient.invalidateQueries({ queryKey: ["publication", examId] });
+      void queryClient.invalidateQueries({ queryKey: ["exam", examId] });
+      void queryClient.invalidateQueries({ queryKey: ["exam-results", examId] });
+      notify("Publication reopened", {
+        tone: "neutral",
+        detail: "Students can no longer see the result until it is published again.",
+      });
+    },
+    onError: (err) => {
+      const detail = errorText(err);
+      setActionError(detail);
+      notify("Could not reopen publication", { tone: "critical", detail });
+    },
+  });
+
+  const publication: Publication | undefined = publicationQuery.data;
+  const readiness = publication?.readiness;
+  const published = publication?.status === "published";
+
+  return (
+    <section className="flex flex-col rounded border border-outline-variant bg-surface-container-lowest">
+      <div className="flex flex-wrap items-center justify-between gap-space-sm border-b border-outline-variant px-space-md py-space-sm">
+        <div className="flex flex-wrap items-center gap-space-sm">
+          <h2 className="text-label-md font-semibold uppercase tracking-wider text-primary">
+            Publication
+          </h2>
+          {publication ? (
+            <StatusBadge
+              tone={publicationTone(publication.status)}
+              label={publicationLabel(publication.status)}
+              dot
+            />
+          ) : null}
+          {publication?.version ? (
+            <span className="rounded border border-outline-variant px-1.5 py-0.5 font-mono text-[10px] text-on-surface-variant">
+              v{publication.version}
+            </span>
+          ) : null}
+        </div>
+        <div className="flex flex-wrap items-center gap-space-sm">
+          {published ? (
+            <button
+              type="button"
+              className="btn-secondary px-space-md py-1.5 text-label-md"
+              onClick={() => {
+                setReopenOpen(true);
+                setReason("");
+                setActionError(null);
+              }}
+            >
+              <Icon name="lock_open" className="text-[16px]" /> Reopen publication
+            </button>
+          ) : (
+            <button
+              type="button"
+              className="btn-primary px-space-md py-1.5 text-label-md"
+              onClick={() => {
+                setPublishOpen(true);
+                setComment("");
+                setActionError(null);
+              }}
+              disabled={!readiness?.ready || publishMutation.isPending}
+              title={
+                readiness?.ready
+                  ? "Publish the reviewed results"
+                  : readiness?.reasons.length
+                    ? readiness.reasons.join(" ")
+                    : "Readiness is still being checked"
+              }
+            >
+              {publishMutation.isPending ? (
+                <Spinner className="h-3.5 w-3.5 border-white/40 border-t-white" />
+              ) : (
+                <Icon name="publish" className="text-[16px]" />
+              )}
+              Publish results
+            </button>
+          )}
+        </div>
+      </div>
+
+      <div className="flex flex-col gap-space-md p-space-md">
+        {publicationQuery.isLoading ? (
+          <Skeleton className="h-20 w-full" />
+        ) : publicationQuery.isError || !publication || !readiness ? (
+          <p className="rounded border border-critical-border bg-critical-bg px-space-sm py-1.5 text-body-sm text-critical-fg">
+            {errorText(publicationQuery.error)}
+          </p>
+        ) : (
+          <>
+            <div className="grid grid-cols-2 divide-y divide-outline-variant rounded border border-outline-variant lg:grid-cols-4 lg:divide-x lg:divide-y-0">
+              <PublicationStat
+                label="Review complete"
+                value={`${readiness.review_complete}/${readiness.total_scripts}`}
+              />
+              <PublicationStat label="Unreviewed answers" value={String(readiness.unreviewed_answers)} />
+              <PublicationStat label="Open exceptions" value={String(readiness.unresolved_exceptions)} />
+              <PublicationStat
+                label="Readiness"
+                value={readiness.ready ? "Ready" : "Not ready"}
+                tone={readiness.ready ? "verified" : "review"}
+              />
+            </div>
+
+            {readiness.reasons.length > 0 ? (
+              <div className="flex items-start gap-space-sm rounded border border-review-border bg-review-bg px-space-sm py-2 text-body-sm text-review-fg">
+                <Icon name="warning" className="mt-0.5 text-[16px]" />
+                <div>
+                  <p className="font-medium">Publication is blocked until these are cleared:</p>
+                  <ul className="mt-1 list-disc pl-4">
+                    {readiness.reasons.map((reason) => (
+                      <li key={reason}>{reason}</li>
+                    ))}
+                  </ul>
+                </div>
+              </div>
+            ) : (
+              <p className="flex items-center gap-1 text-body-sm text-verified-fg">
+                <Icon name="verified" className="text-[16px]" />
+                Every script is reviewed, every answer has a teacher decision and no exceptions remain.
+              </p>
+            )}
+
+            {actionError ? (
+              <div className="flex items-start gap-space-sm rounded border border-critical-border bg-critical-bg px-space-sm py-1.5 text-body-sm text-critical-fg">
+                <Icon name="error" className="mt-0.5 text-[16px]" />
+                <span>{actionError}</span>
+              </div>
+            ) : null}
+
+            <div className="flex flex-wrap gap-space-lg font-mono text-label-sm text-outline">
+              <span>Published {formatDateTime(publication.published_at)}</span>
+              {publication.reopened_at ? (
+                <span>Reopened {formatDateTime(publication.reopened_at)}</span>
+              ) : null}
+              {publication.reopen_reason ? (
+                <span className="text-review-fg">Reason: {publication.reopen_reason}</span>
+              ) : null}
+            </div>
+          </>
+        )}
+      </div>
+
+      <Modal
+        open={publishOpen}
+        onClose={() => {
+          setPublishOpen(false);
+          setComment("");
+        }}
+        title="Publish results"
+        description="This creates an immutable version from teacher scores and reveals each student's own result."
+        footer={
+          <>
+            <button
+              type="button"
+              className="btn-secondary px-space-md py-1.5 text-label-md"
+              onClick={() => {
+                setPublishOpen(false);
+                setComment("");
+              }}
+            >
+              Cancel
+            </button>
+            <button
+              type="button"
+              className="btn-primary px-space-md py-1.5 text-label-md"
+              onClick={() => publishMutation.mutate(comment.trim() || undefined)}
+              disabled={publishMutation.isPending}
+            >
+              {publishMutation.isPending ? (
+                <Spinner className="h-3.5 w-3.5 border-white/40 border-t-white" />
+              ) : (
+                <Icon name="publish" className="text-[16px]" />
+              )}
+              Publish
+            </button>
+          </>
+        }
+      >
+        <label className="flex flex-col gap-1 text-label-md text-on-surface-variant">
+          Comment (optional)
+          <textarea
+            className="field"
+            rows={3}
+            value={comment}
+            onChange={(event) => setComment(event.target.value)}
+            placeholder="Note for the audit trail"
+          />
+        </label>
+      </Modal>
+
+      <Modal
+        open={reopenOpen}
+        onClose={() => {
+          setReopenOpen(false);
+          setReason("");
+        }}
+        title="Reopen publication"
+        description="A reason is required. The published result is withdrawn from students until a new version is published."
+        footer={
+          <>
+            <button
+              type="button"
+              className="btn-secondary px-space-md py-1.5 text-label-md"
+              onClick={() => {
+                setReopenOpen(false);
+                setReason("");
+              }}
+            >
+              Cancel
+            </button>
+            <button
+              type="button"
+              className="btn-destructive px-space-md py-1.5 text-label-md"
+              onClick={() => reopenMutation.mutate(reason.trim())}
+              disabled={reopenMutation.isPending || reason.trim().length < 3}
+            >
+              {reopenMutation.isPending ? (
+                <Spinner className="h-3.5 w-3.5 border-white/40 border-t-white" />
+              ) : null}
+              Reopen publication
+            </button>
+          </>
+        }
+      >
+        <label className="flex flex-col gap-1 text-label-md text-on-surface-variant">
+          Reason for reopening
+          <textarea
+            className="field"
+            rows={4}
+            value={reason}
+            onChange={(event) => setReason(event.target.value)}
+            placeholder="e.g. A marking error was found in question 4."
+          />
+        </label>
+        <p className="mt-1 text-label-sm text-outline">
+          At least 3 characters. Recorded in the audit trail.
+        </p>
+      </Modal>
+    </section>
+  );
+}
+
+function PublicationStat({
+  label,
+  value,
+  tone,
+}: {
+  label: string;
+  value: string;
+  tone?: "verified" | "review";
+}) {
+  return (
+    <div className="flex flex-col p-space-md">
+      <span className="text-label-sm uppercase tracking-wider text-outline">{label}</span>
+      <span
+        className={`mt-1 font-mono text-headline-sm font-semibold tnum ${
+          tone === "review"
+            ? "text-review-fg"
+            : tone === "verified"
+              ? "text-verified-fg"
+              : "text-primary"
+        }`}
+      >
+        {value}
+      </span>
+    </div>
   );
 }
 

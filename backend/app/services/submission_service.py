@@ -89,14 +89,19 @@ async def create_submission(
     content_type: str | None,
     student_name: str | None = None,
     student_roll: str | None = None,
+    student_user_id: uuid.UUID | None = None,
+    batch_id: uuid.UUID | None = None,
+    enqueue_jobs: bool = True,
 ) -> Submission:
     verified_type = validate_upload(data=data, filename=filename, content_type=content_type)
 
     submission = Submission(
         exam_id=exam.id,
+        batch_id=batch_id,
         created_by_id=actor.id,
         student_name=(student_name or "").strip() or None,
         student_roll=(student_roll or "").strip() or None,
+        student_user_id=student_user_id,
         status=SubmissionStatus.UPLOADED,
         original_filename=filename[:400],
         original_content_type=verified_type,
@@ -115,12 +120,13 @@ async def create_submission(
     await storage.save(key, data, content_type=verified_type)
     submission.original_storage_key = key
 
-    await job_service.enqueue(
-        db,
-        job_type=JobType.PROCESS_SUBMISSION,
-        submission_id=submission.id,
-        payload={"content_type": verified_type},
-    )
+    if enqueue_jobs:
+        await job_service.enqueue(
+            db,
+            job_type=JobType.PROCESS_SUBMISSION,
+            submission_id=submission.id,
+            payload={"content_type": verified_type},
+        )
     await db.flush()
 
     await audit_service.record(
@@ -132,7 +138,8 @@ async def create_submission(
         description=f"Uploaded '{filename}' for exam '{exam.title}'.",
         new_value={"filename": filename, "size_bytes": len(data), "content_type": verified_type},
     )
-    await job_service.notify_pending()
+    if enqueue_jobs:
+        await job_service.notify_pending()
     return submission
 
 

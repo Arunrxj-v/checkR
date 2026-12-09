@@ -9,7 +9,6 @@ from app.api.rate_limit import limiter
 from app.core.config import settings
 from app.schemas.auth import (
     AuthEnvironment,
-    DemoCredentials,
     LoginRequest,
     PasswordChange,
     RefreshRequest,
@@ -34,19 +33,11 @@ _register_limits = limiter(10, 60, scope="auth.register")
 async def environment() -> AuthEnvironment:
     """Public sign-in configuration for the SPA.
 
-    Tells the client whether account creation is offered and, in development
-    only, which demo account is seeded. Never returns credentials in
-    production — see :attr:`Settings.demo_credentials`.
+    Only account-creation policy is public. There is no demo account.
     """
-    credentials = settings.demo_credentials
     return AuthEnvironment(
         environment=settings.environment,
         self_registration_enabled=settings.self_registration_enabled,
-        demo_credentials=(
-            DemoCredentials(email=credentials[0], password=credentials[1])
-            if credentials
-            else None
-        ),
     )
 
 

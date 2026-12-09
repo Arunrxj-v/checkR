@@ -143,6 +143,11 @@ async def build_result(db: AsyncSession, submission: Submission) -> dict:
 async def finalize_submission(
     db: AsyncSession, *, submission: Submission, actor: User
 ) -> Submission:
+    if submission.batch_id is not None:
+        raise ResultError(
+            "Batch scripts are published through the examination publication route, "
+            "not per-submission finalisation."
+        )
     answers = list(
         (
             await db.execute(select(Answer).where(Answer.submission_id == submission.id))
@@ -191,6 +196,10 @@ async def reopen_submission(
     db: AsyncSession, *, submission: Submission, actor: User
 ) -> Submission:
     """Allow a finalised result to be corrected."""
+    if submission.batch_id is not None:
+        raise ResultError(
+            "Batch results are reopened through the examination publication route."
+        )
     old_status = submission.status
     submission.status = SubmissionStatus.REVIEWED
     await db.flush()

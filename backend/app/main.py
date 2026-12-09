@@ -61,16 +61,6 @@ async def lifespan(app: FastAPI):
     except Exception as exc:  # never block startup on a status probe
         logger.warning("AI status check failed: %s", exc)
 
-    if settings.seed_on_startup and not settings.is_production:
-        try:
-            from app.db.seed import ensure_demo_data
-
-            created = await ensure_demo_data()
-            if created:
-                logger.info("Seeded demo data (%s).", created)
-        except Exception as exc:  # seeding must never block startup
-            logger.warning("Seed skipped: %s", exc)
-
     yield
 
     await shutdown_provider()
@@ -88,7 +78,7 @@ app = FastAPI(
     lifespan=lifespan,
     docs_url="/docs" if not settings.is_production else None,
     redoc_url=None,
-    debug=settings.debug,
+    debug=settings.debug and not settings.is_production,
 )
 
 
@@ -96,7 +86,7 @@ app = FastAPI(
 async def unhandled_exception_handler(request: Request, exc: Exception):
     """Ensure unhandled errors produce a visible traceback in development logs."""
     logger.exception("Unhandled error processing %s %s: %s", request.method, request.url.path, exc)
-    if settings.debug:
+    if settings.debug and not settings.is_production:
         import traceback
 
         return JSONResponse(

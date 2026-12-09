@@ -2,6 +2,7 @@ import { useMutation, useQuery, useQueryClient } from "@tanstack/react-query";
 import { useState } from "react";
 import { Link, useNavigate } from "react-router-dom";
 
+import { useAuth } from "@/auth/AuthContext";
 import { useCrumbs } from "@/components/layout/AppShell";
 import { PageContainer, PageHeader } from "@/components/layout/PageHeader";
 import { EmptyState } from "@/components/ui/EmptyState";
@@ -12,6 +13,7 @@ import { StatusBadge } from "@/components/ui/StatusBadge";
 import { useToast } from "@/components/ui/Toaster";
 import { ApiError, examApi } from "@/lib/api";
 import { formatDate, formatDateTime } from "@/lib/format";
+import { canManageExams, canSeeMarks } from "@/lib/navigation";
 import { examLabel, examTone } from "@/lib/status";
 import type { ExamStatus } from "@/lib/types";
 
@@ -27,6 +29,10 @@ export function ExamsPage() {
   const navigate = useNavigate();
   const queryClient = useQueryClient();
   const { notify } = useToast();
+  const { user } = useAuth();
+  const canCreate = canManageExams(user?.role);
+  const marksVisible = canSeeMarks(user?.role);
+  const columnCount = marksVisible ? 7 : 6;
 
   const [search, setSearch] = useState("");
   const [status, setStatus] = useState<"" | ExamStatus>("");
@@ -56,10 +62,12 @@ export function ExamsPage() {
         title="Examinations"
         description="Define papers, marking schemes and question-level criteria before uploading scripts."
         actions={
-          <button type="button" className="btn-primary h-8 px-space-md  text-label-md" onClick={() => setCreateOpen(true)}>
-            <Icon name="add" className="text-[16px]" />
-            New Examination
-          </button>
+          canCreate ? (
+            <button type="button" className="btn-primary h-8 px-space-md  text-label-md" onClick={() => setCreateOpen(true)}>
+              <Icon name="add" className="text-[16px]" />
+              New Examination
+            </button>
+          ) : undefined
         }
       />
 
@@ -90,7 +98,9 @@ export function ExamsPage() {
                 <th className="px-space-md py-2.5 font-medium">Examination</th>
                 <th className="px-space-md py-2.5 font-medium">Subject</th>
                 <th className="px-space-md py-2.5 text-right font-medium">Questions</th>
-                <th className="px-space-md py-2.5 text-right font-medium">Total Marks</th>
+                {marksVisible ? (
+                  <th className="px-space-md py-2.5 text-right font-medium">Total Marks</th>
+                ) : null}
                 <th className="px-space-md py-2.5 font-medium">Status</th>
                 <th className="px-space-md py-2.5 font-medium">Created</th>
                 <th className="px-space-md py-2.5 text-right font-medium">Action</th>
@@ -100,28 +110,30 @@ export function ExamsPage() {
               {examsQuery.isLoading ? (
                 Array.from({ length: 4 }).map((_, i) => (
                   <tr key={i}>
-                    <td colSpan={7} className="px-space-md py-3">
+                    <td colSpan={columnCount} className="px-space-md py-3">
                       <Skeleton className="h-6 w-full" />
                     </td>
                   </tr>
                 ))
               ) : examsQuery.isError ? (
                 <tr>
-                  <td colSpan={7} className="px-space-md py-10 text-center text-critical-fg">
+                  <td colSpan={columnCount} className="px-space-md py-10 text-center text-critical-fg">
                     Could not load examinations. {errorText(examsQuery.error)}
                   </td>
                 </tr>
               ) : exams.length === 0 ? (
                 <tr>
-                  <td colSpan={7} className="px-space-md py-12">
+                  <td colSpan={columnCount} className="px-space-md py-12">
                     <EmptyState
                       icon="menu_book"
                       title="No examinations found"
                       description="Create an examination to define its questions and marking scheme, then upload candidate scripts."
                       action={
-                        <button type="button" className="btn-primary px-space-md py-1.5  text-label-md" onClick={() => setCreateOpen(true)}>
-                          New Examination
-                        </button>
+                        canCreate ? (
+                          <button type="button" className="btn-primary px-space-md py-1.5  text-label-md" onClick={() => setCreateOpen(true)}>
+                            New Examination
+                          </button>
+                        ) : undefined
                       }
                     />
                   </td>
@@ -142,9 +154,11 @@ export function ExamsPage() {
                       <div className="font-mono text-label-sm text-outline">{exam.subject_code ?? "—"}</div>
                     </td>
                     <td className="px-space-md py-3 text-right font-mono tnum text-on-surface">{exam.question_count}</td>
-                    <td className="px-space-md py-3 text-right font-mono tnum text-on-surface">
-                      {exam.total_marks.toFixed(0)}
-                    </td>
+                    {marksVisible ? (
+                      <td className="px-space-md py-3 text-right font-mono tnum text-on-surface">
+                        {exam.total_marks.toFixed(0)}
+                      </td>
+                    ) : null}
                     <td className="px-space-md py-3">
                       <StatusBadge tone={examTone(exam.status)} label={examLabel(exam.status)} dot />
                     </td>

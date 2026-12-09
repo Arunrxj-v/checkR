@@ -17,12 +17,12 @@ import uuid
 from collections.abc import Awaitable, Callable
 from typing import Any
 
-from sqlalchemy import delete, select
+from sqlalchemy import delete, func, select
 from sqlalchemy.ext.asyncio import AsyncSession
 from sqlalchemy.orm import selectinload
 
 from app.ai.base import AIProvider, AIProviderError
-from app.ai.factory import get_provider
+from app.ai.factory import get_provider, get_stage_provider
 from app.ai.validation import validate_ocr
 from app.core.config import settings
 from app.core.logging import get_logger
@@ -30,6 +30,7 @@ from app.db.enums import (
     AnswerStatus,
     JobType,
     PageStatus,
+    ScriptStatus,
     SubmissionStatus,
 )
 from app.imaging import (
@@ -40,12 +41,18 @@ from app.imaging import (
     render_pdf_pages,
 )
 from app.models.answer import Answer, AnswerRegion, OCRResult
-from app.models.exam import Question
+from app.models.exam import Exam, Question
 from app.models.job import ProcessingJob
 from app.models.submission import Submission, SubmissionPage
 from app.prompts.registry import CURRENT_OCR_PROMPT_VERSION
 from app.segmentation import segment_answers
-from app.services import evaluation_service, job_service, result_service
+from app.services import (
+    batch_service,
+    cost_service,
+    evaluation_service,
+    job_service,
+    result_service,
+)
 from app.services.page_mapping import resolve_region_page
 from app.storage import KeySpace, build_key, get_storage
 
@@ -53,7 +60,15 @@ logger = get_logger(__name__)
 
 
 class ProcessingError(Exception):
-    """Raised when a stage cannot complete."""
+    """Raised when a stage cannot complete.
+
+    ``retryable=False`` is used for configuration/policy failures that would
+    fail identically on every attempt.
+    """
+
+    def __init__(self, message: str, *, retryable: bool = True) -> None:
+        super().__init__(message)
+        self.retryable = retryable
 
 
 async def preflight_ai(provider: AIProvider | None = None) -> None:
@@ -194,6 +209,8 @@ async def _transcribe_page(
     serve stale transcriptions. Returns the page's transcription.
     """
     provider = get_provider()
+    if settings.ai_ocr_provider or settings.ai_ocr_model:
+        provider = get_stage_provider("ocr")
     ocr_model = getattr(provider, "ocr_model", None) or provider.model
 
     if not force:
@@ -218,13 +235,41 @@ async def _transcribe_page(
     key = page.processed_storage_key or page.original_storage_key
     image = await storage.read(key)
 
+    submission = await db.get(Submission, page.submission_id)
+    exam = await db.get(Exam, submission.exam_id) if submission is not None else None
+    cost_service.assert_provider_allowed(exam, provider.name)
+    await cost_service.assert_budget(
+        db,
+        exam_id=exam.id if exam is not None else None,
+        batch_id=submission.batch_id if submission is not None else None,
+    )
+
+    import time
+
+    started = time.perf_counter()
     raw_result = await provider.transcribe_page(
         image,
         page_number=page.page_number,
         prompt_version=CURRENT_OCR_PROMPT_VERSION,
         previous_context=previous_context,
     )
+    elapsed_ms = int((time.perf_counter() - started) * 1000)
     result = validate_ocr(raw_result)
+    script = await batch_service.script_for_submission(db, page.submission_id) if submission else None
+    await cost_service.record_usage(
+        db,
+        stage="ocr",
+        provider=result.provider or provider.name,
+        model=result.model or ocr_model,
+        prompt_version=result.prompt_version or CURRENT_OCR_PROMPT_VERSION,
+        exam_id=exam.id if exam is not None else None,
+        batch_id=submission.batch_id if submission is not None else None,
+        script_id=script.id if script is not None else None,
+        page_id=page.id,
+        input_text=(previous_context or "") + f"\n[image bytes={len(image)}]",
+        output_text=result.text,
+        latency_ms=elapsed_ms,
+    )
 
     # Keep a single current OCR row per page + prompt version + model.
     await db.execute(
@@ -288,6 +333,20 @@ async def process_submission(db: AsyncSession, job: ProcessingJob) -> None:
     if submission is None:
         raise ProcessingError("Submission no longer exists.")
 
+    reviewed = (
+        await db.execute(
+            select(func.count())
+            .select_from(Answer)
+            .where(Answer.submission_id == submission.id, Answer.is_reviewed.is_(True))
+        )
+    ).scalar_one()
+    if int(reviewed):
+        raise ProcessingError(
+            "Reviewed answers cannot be reprocessed. Reopen publication before "
+            "correcting them.",
+            retryable=False,
+        )
+
     content_type = (job.payload or {}).get("content_type") or submission.original_content_type
     submission.status = SubmissionStatus.PROCESSING
     submission.error_message = None
@@ -304,6 +363,9 @@ async def process_submission(db: AsyncSession, job: ProcessingJob) -> None:
     pages = await _load_pages(db, submission.id)
     submission.status = SubmissionStatus.OCR_PROCESSING
     await db.flush()
+    await batch_service.mark_script_for_submission(
+        db, submission_id=submission.id, target=ScriptStatus.OCR_RUNNING, stage="ocr"
+    )
 
     # Explicit capability checks: a disabled capability or an unreachable
     # inference runtime fails the submission with an actionable message —
@@ -313,9 +375,13 @@ async def process_submission(db: AsyncSession, job: ProcessingJob) -> None:
         submission.status = SubmissionStatus.FAILED
         submission.error_message = message
         await db.flush()
-        raise ProcessingError(message)
+        raise ProcessingError(message, retryable=False)
 
-    provider = get_provider()
+    provider = (
+        get_stage_provider("ocr")
+        if (settings.ai_ocr_provider or settings.ai_ocr_model)
+        else get_provider()
+    )
     try:
         await preflight_ai(provider)
     except AIProviderError as exc:
@@ -351,7 +417,7 @@ async def process_submission(db: AsyncSession, job: ProcessingJob) -> None:
                 submission.status = SubmissionStatus.FAILED
                 submission.error_message = str(exc)
                 await db.flush()
-                raise ProcessingError(str(exc)) from exc
+                raise ProcessingError(str(exc), retryable=exc.retryable) from exc
             continue
         except Exception as exc:  # one bad page must not kill the batch
             logger.warning("Page %s of %s failed: %s", page.page_number, submission.id, exc)
@@ -377,6 +443,13 @@ async def process_submission(db: AsyncSession, job: ProcessingJob) -> None:
         "ocr_prompt_version": CURRENT_OCR_PROMPT_VERSION,
     }
     await db.flush()
+    await batch_service.mark_script_for_submission(
+        db,
+        submission_id=submission.id,
+        target=ScriptStatus.OCR_COMPLETE,
+        stage="ocr_complete",
+        detail={"failed_pages": failed_pages},
+    )
 
     # Stage boundary: the OCR (vision) model is done for this submission —
     # unload it so the evaluation model can load into the same memory.
@@ -414,6 +487,9 @@ async def segment_answers_job(db: AsyncSession, job: ProcessingJob) -> None:
     if submission is None:
         raise ProcessingError("Submission no longer exists.")
 
+    await batch_service.mark_script_for_submission(
+        db, submission_id=submission.id, target=ScriptStatus.SEGMENTING, stage="segment"
+    )
     pages = await _load_pages(db, submission.id)
     questions = list(
         (
@@ -456,15 +532,25 @@ async def segment_answers_job(db: AsyncSession, job: ProcessingJob) -> None:
             }
         )
 
+    import os
+    if os.environ.get("CHECKR_DEBUG_SEG"):
+        print("DEBUG_SEG_PAGES", [(p["page_number"], repr(p["text"][:100])) for p in pages_ocr])
     segmentation = segment_answers(
         pages_ocr, known_question_numbers=[q.number for q in questions]
     )
+    if os.environ.get("CHECKR_DEBUG_SEG"):
+        print("DEBUG_SEG_ANSWERS", {k: repr(v.transcription[:100]) for k, v in segmentation["answers"].items()})
     detected: dict[int, Any] = segmentation["answers"]
 
     # Rebuild answers for this submission from scratch (idempotent re-run).
     existing = (
         await db.execute(select(Answer).where(Answer.submission_id == submission.id))
     ).scalars().all()
+    if any(answer.is_reviewed for answer in existing):
+        raise ProcessingError(
+            "Reviewed answers cannot be regenerated. Reopen publication first.",
+            retryable=False,
+        )
     for answer in existing:
         await db.delete(answer)
     await db.flush()
@@ -538,6 +624,9 @@ async def segment_answers_job(db: AsyncSession, job: ProcessingJob) -> None:
 
     submission.status = SubmissionStatus.ANSWERS_DETECTED
     await result_service.recompute_submission_totals(db, submission)
+    await batch_service.mark_script_for_submission(
+        db, submission_id=submission.id, target=ScriptStatus.EVALUATION_RUNNING, stage="evaluate"
+    )
 
     await job_service.enqueue(
         db,
@@ -577,9 +666,13 @@ async def evaluate_submission(db: AsyncSession, job: ProcessingJob) -> None:
         submission.status = SubmissionStatus.FAILED
         submission.error_message = message
         await db.flush()
-        raise ProcessingError(message)
+        raise ProcessingError(message, retryable=False)
     try:
-        await preflight_ai()
+        await preflight_ai(
+            get_stage_provider("evaluation")
+            if (settings.ai_evaluation_provider or settings.ai_evaluation_model)
+            else None
+        )
     except AIProviderError as exc:
         submission.status = SubmissionStatus.FAILED
         submission.error_message = str(exc)
@@ -588,27 +681,36 @@ async def evaluate_submission(db: AsyncSession, job: ProcessingJob) -> None:
 
     submission.status = SubmissionStatus.AI_EVALUATING
     await db.flush()
+    await batch_service.mark_script_for_submission(
+        db, submission_id=submission.id, target=ScriptStatus.EVALUATION_RUNNING, stage="evaluate"
+    )
 
     evaluated = 0
     failures = 0
     first_answer_error: str | None = None
     for answer in answers:
-        if answer.is_reviewed and not force:
+        if answer.is_reviewed:
             continue
         if answer.ai_score is not None and not force:
             continue
         try:
-            result = await evaluation_service.evaluate_answer(
-                db, answer=answer, question=answer.question, force=force
-            )
+            # A failed answer must not discard successful answers, usage rows
+            # or audit entries from the same transaction.
+            async with db.begin_nested():
+                result = await evaluation_service.evaluate_answer(
+                    db, answer=answer, question=answer.question, force=force
+                )
             if result is not None:
                 evaluated += 1
+            elif answer.status == AnswerStatus.FAILED:
+                failures += 1
+                first_answer_error = (
+                    first_answer_error or answer.error_message or "Evaluation failed."
+                )
         except AIProviderError as exc:
             logger.warning("Evaluation error for answer %s: %s", answer.id, exc)
             failures += 1
             first_answer_error = first_answer_error or str(exc)
-            await db.rollback()
-            # Re-fetch in a clean state so the loop can continue.
             submission = (
                 await db.execute(select(Submission).where(Submission.id == job.submission_id))
             ).scalar_one()
@@ -618,13 +720,11 @@ async def evaluate_submission(db: AsyncSession, job: ProcessingJob) -> None:
                 submission.status = SubmissionStatus.FAILED
                 submission.error_message = str(exc)
                 await db.flush()
-                raise ProcessingError(str(exc)) from exc
+                raise ProcessingError(str(exc), retryable=exc.retryable) from exc
         except Exception as exc:  # keep going; surface at the end
             logger.warning("Evaluation error for answer %s: %s", answer.id, exc)
             failures += 1
             first_answer_error = first_answer_error or str(exc)
-            await db.rollback()
-            # Re-fetch in a clean state so the loop can continue.
             submission = (
                 await db.execute(select(Submission).where(Submission.id == job.submission_id))
             ).scalar_one()
@@ -639,11 +739,24 @@ async def evaluate_submission(db: AsyncSession, job: ProcessingJob) -> None:
     if any_evaluated:
         submission.status = SubmissionStatus.READY_FOR_REVIEW
         submission.error_message = None
+        await batch_service.mark_script_for_submission(
+            db, submission_id=submission.id, target=ScriptStatus.EVALUATION_COMPLETE, stage="evaluate"
+        )
+        await batch_service.mark_script_for_submission(
+            db, submission_id=submission.id, target=ScriptStatus.READY_FOR_REVIEW, stage="evaluate"
+        )
     elif failures:
         submission.status = SubmissionStatus.FAILED
         submission.error_message = (
             first_answer_error
             or "AI evaluation failed for every answer. See job logs."
+        )
+        await batch_service.mark_script_exception(
+            db,
+            submission_id=submission.id,
+            stage="evaluate",
+            code="evaluation_failed",
+            message=submission.error_message,
         )
     await db.flush()
 
@@ -663,13 +776,23 @@ async def evaluate_answer_job(db: AsyncSession, job: ProcessingJob) -> None:
         raise ProcessingError("Answer no longer exists.")
 
     force = bool((job.payload or {}).get("force", True))
-    await evaluation_service.evaluate_answer(
+    result = await evaluation_service.evaluate_answer(
         db, answer=answer, question=answer.question, force=force
     )
     await _release_models(get_provider())
     submission = (
         await db.execute(select(Submission).where(Submission.id == answer.submission_id))
     ).scalar_one()
+    if result is None and answer.status == AnswerStatus.FAILED:
+        submission.status = SubmissionStatus.FAILED
+        submission.error_message = answer.error_message or "Evaluation failed."
+        await batch_service.mark_script_exception(
+            db,
+            submission_id=answer.submission_id,
+            stage="evaluate",
+            code="evaluation_failed",
+            message=submission.error_message,
+        )
     await result_service.recompute_submission_totals(db, submission)
 
 
@@ -724,6 +847,18 @@ async def generate_result(db: AsyncSession, job: ProcessingJob) -> None:
     await result_service.recompute_submission_totals(db, submission)
 
 
+async def extract_rubric_job(db: AsyncSession, job: ProcessingJob) -> None:
+    """Worker entry point for official-paper rubric extraction."""
+    from app.services import rubric_extraction_service
+
+    extraction_id = (job.payload or {}).get("extraction_id")
+    if not extraction_id:
+        raise ProcessingError("Rubric extraction job is missing extraction_id.")
+    await rubric_extraction_service.process_extraction(
+        db, uuid.UUID(str(extraction_id))
+    )
+
+
 # --------------------------------------------------------------------------- #
 # Registry consumed by the worker
 # --------------------------------------------------------------------------- #
@@ -735,4 +870,5 @@ HANDLERS: dict[JobType, Callable[[AsyncSession, ProcessingJob], Awaitable[None]]
     JobType.PREPROCESS_PAGE: preprocess_page_job,
     JobType.OCR_PAGE: ocr_page_job,
     JobType.GENERATE_RESULT: generate_result,
+    JobType.EXTRACT_RUBRIC: extract_rubric_job,
 }

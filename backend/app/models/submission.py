@@ -35,17 +35,24 @@ class Submission(UUIDPrimaryKeyMixin, TimestampMixin, Base):
     exam_id: Mapped[uuid.UUID] = mapped_column(
         Uuid(as_uuid=True), ForeignKey("exams.id", ondelete="CASCADE"), index=True
     )
+    batch_id: Mapped[uuid.UUID | None] = mapped_column(
+        Uuid(as_uuid=True), ForeignKey("exam_batches.id", ondelete="SET NULL"), index=True
+    )
     created_by_id: Mapped[uuid.UUID | None] = mapped_column(
         Uuid(as_uuid=True), ForeignKey("users.id", ondelete="SET NULL")
     )
     student_name: Mapped[str | None] = mapped_column(String(200))
     student_roll: Mapped[str | None] = mapped_column(String(60), index=True)
+    student_user_id: Mapped[uuid.UUID | None] = mapped_column(
+        Uuid(as_uuid=True), ForeignKey("users.id", ondelete="SET NULL"), index=True
+    )
 
     status: Mapped[SubmissionStatus] = mapped_column(
         SAEnum(SubmissionStatus, native_enum=False, length=32),
         default=SubmissionStatus.UPLOADED,
         nullable=False,
     )
+    review_state: Mapped[str] = mapped_column(String(20), default="not_started", nullable=False)
     page_count: Mapped[int] = mapped_column(Integer, default=0, nullable=False)
     processed_page_count: Mapped[int] = mapped_column(Integer, default=0, nullable=False)
 

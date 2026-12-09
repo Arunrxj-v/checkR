@@ -44,6 +44,9 @@ class Evaluation(UUIDPrimaryKeyMixin, TimestampMixin, Base):
     answer_id: Mapped[uuid.UUID] = mapped_column(
         Uuid(as_uuid=True), ForeignKey("answers.id", ondelete="CASCADE"), index=True
     )
+    rubric_version_id: Mapped[uuid.UUID | None] = mapped_column(
+        Uuid(as_uuid=True), ForeignKey("rubric_versions.id", ondelete="SET NULL"), index=True
+    )
     provider: Mapped[str] = mapped_column(String(60), nullable=False)
     model: Mapped[str] = mapped_column(String(120), nullable=False)
     model_version: Mapped[str | None] = mapped_column(String(120))

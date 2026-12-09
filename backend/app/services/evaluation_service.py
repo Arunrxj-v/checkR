@@ -22,7 +22,7 @@ from sqlalchemy.ext.asyncio import AsyncSession
 from sqlalchemy.orm import selectinload
 
 from app.ai.base import AIProviderError
-from app.ai.factory import get_provider
+from app.ai.factory import get_provider, get_stage_provider
 from app.ai.types import EvaluationContext
 from app.ai.validation import level_for, validate_evaluation
 from app.core.config import settings
@@ -30,14 +30,14 @@ from app.core.logging import get_logger
 from app.db.enums import AnswerStatus, EvaluationStatus
 from app.models.answer import Answer, AnswerRegion
 from app.models.evaluation import Evaluation, EvaluationCriterion
-from app.models.exam import Question
+from app.models.exam import Exam, Question
 from app.models.submission import Submission, SubmissionPage
 from app.models.user import User
 from app.prompts.registry import (
     CURRENT_ENGINE_VERSION,
     build_evaluation_prompt,
 )
-from app.services import audit_service
+from app.services import audit_service, batch_service, cost_service
 from app.storage import get_storage
 
 logger = get_logger(__name__)
@@ -220,8 +220,9 @@ async def evaluate_answer(
     """
     if answer.status == AnswerStatus.EVALUATED and not force:
         return None
-    if answer.status == AnswerStatus.REVIEWED and not force:
-        # A human already decided; never silently overwrite their work.
+    if answer.status == AnswerStatus.REVIEWED or answer.is_reviewed:
+        # A human already decided; never silently overwrite their work, even
+        # when a caller asks for a forced re-evaluation.
         return None
 
     if provider is None and not settings.evaluation_enabled:
@@ -255,7 +256,12 @@ async def evaluate_answer(
     context = build_context(answer, question, page_numbers=page_numbers, images=images)
     _, _, prompt_version = build_evaluation_prompt(context)
 
+    explicit_provider = provider is not None
     provider = provider or get_provider()
+    if provider is not None and not explicit_provider and (
+        settings.ai_evaluation_provider or settings.ai_evaluation_model
+    ):
+        provider = get_stage_provider("evaluation")
 
     # Only load page images when the evaluation model can actually receive
     # them; the text-only evaluator grades from the OCR transcription.
@@ -273,9 +279,22 @@ async def evaluate_answer(
             answer, question, page_numbers=page_numbers, images=images
         )
 
+    submission = await db.get(Submission, answer.submission_id)
+    exam = await db.get(Exam, submission.exam_id) if submission is not None else None
+    if not explicit_provider:
+        cost_service.assert_provider_allowed(exam, provider.name)
+        await cost_service.assert_budget(
+            db,
+            exam_id=exam.id if exam is not None else None,
+            batch_id=submission.batch_id if submission is not None else None,
+        )
+
     answer.status = AnswerStatus.EVALUATING
     await db.flush()
 
+    import time
+
+    started = time.perf_counter()
     try:
         result = await provider.evaluate_answer(context, prompt_version=prompt_version)
     except AIProviderError as exc:
@@ -299,10 +318,30 @@ async def evaluate_answer(
         logger.exception("Unexpected evaluation error for answer %s", answer.id)
         return None
 
+    elapsed_ms = int((time.perf_counter() - started) * 1000)
+    script = await batch_service.script_for_submission(db, answer.submission_id) if submission else None
+    batch = await batch_service.get_batch(db, script.batch_id) if script is not None else None
+    if not explicit_provider:
+        await cost_service.record_usage(
+            db,
+            stage="evaluation",
+            provider=result.provider or provider.name,
+            model=result.model or getattr(provider, "evaluation_model", None) or provider.model,
+            prompt_version=result.prompt_version or prompt_version,
+            exam_id=exam.id if exam is not None else None,
+            batch_id=submission.batch_id if submission is not None else None,
+            script_id=script.id if script is not None else None,
+            answer_id=answer.id,
+            input_text=(question.text or "") + "\n" + (answer.transcription or ""),
+            output_text=result.reasoning,
+            latency_ms=elapsed_ms,
+        )
+
     validation = validate_evaluation(
         result,
         max_marks=float(question.max_marks),
         criteria_scheme=context.criteria,
+        transcript=answer.transcription or "",
     )
     sanitized = validation.result
     level = level_for(sanitized.confidence)
@@ -313,6 +352,7 @@ async def evaluate_answer(
 
     evaluation = Evaluation(
         answer_id=answer.id,
+        rubric_version_id=batch.rubric_version_id if batch is not None else None,
         provider=sanitized.provider,
         model=sanitized.model,
         model_version=getattr(provider, "model", None),

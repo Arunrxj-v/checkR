@@ -7,7 +7,7 @@ import uuid
 
 from pydantic import Field, model_validator
 
-from app.db.enums import ExamStatus, QuestionType
+from app.db.enums import ExamStatus, ProcessingPolicy, QuestionType, RubricStatus
 from app.schemas.common import ORMModel
 
 
@@ -32,6 +32,7 @@ class CriterionUpdate(ORMModel):
 
 class CriterionOut(CriterionBase):
     id: uuid.UUID
+    source_reference: dict | None = None
     order_index: int
 
 
@@ -76,6 +77,7 @@ class QuestionUpdate(ORMModel):
 class QuestionOut(QuestionBase):
     id: uuid.UUID
     exam_id: uuid.UUID
+    source_reference: dict | None = None
     criteria: list[CriterionOut] = Field(default_factory=list)
 
 
@@ -88,9 +90,13 @@ class ExamBase(ORMModel):
     subject_code: str | None = Field(default=None, max_length=50)
     course: str | None = Field(default=None, max_length=150)
     academic_year: str | None = Field(default=None, max_length=20)
+    semester: str | None = Field(default=None, max_length=40)
     exam_date: dt.date | None = None
     duration_minutes: int | None = Field(default=None, ge=0, le=1440)
     instructions: str | None = None
+    selection_rules: list[dict] = Field(default_factory=list)
+    processing_policy: ProcessingPolicy = ProcessingPolicy.CLOUD_FULL
+    blind_first_default: bool = False
 
 
 class ExamCreate(ExamBase):
@@ -104,18 +110,30 @@ class ExamUpdate(ORMModel):
     subject_code: str | None = Field(default=None, max_length=50)
     course: str | None = Field(default=None, max_length=150)
     academic_year: str | None = Field(default=None, max_length=20)
+    semester: str | None = Field(default=None, max_length=40)
     exam_date: dt.date | None = None
     duration_minutes: int | None = Field(default=None, ge=0, le=1440)
     instructions: str | None = None
     status: ExamStatus | None = None
+    selection_rules: list[dict] | None = None
+    processing_policy: ProcessingPolicy | None = None
+    blind_first_default: bool | None = None
+    ai_enabled: bool | None = None
 
 
 class ExamOut(ExamBase):
     id: uuid.UUID
     owner_id: uuid.UUID
+    institution_id: uuid.UUID | None = None
     status: ExamStatus
     total_marks: float
     question_count: int = 0
+    rubric_status: RubricStatus = RubricStatus.DRAFT
+    rubric_version: int = 0
+    locked_at: dt.datetime | None = None
+    published_at: dt.datetime | None = None
+    has_question_paper: bool = False
+    has_answer_key: bool = False
     created_at: dt.datetime
     updated_at: dt.datetime
 

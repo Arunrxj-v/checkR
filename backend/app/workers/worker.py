@@ -18,8 +18,9 @@ import socket
 from app.core.config import settings
 from app.core.logging import get_logger
 from app.db.advisory import inference_slot
+from app.db.enums import JobStatus
 from app.db.session import dispose_engine, get_sessionmaker
-from app.services import job_service, processing_service
+from app.services import batch_service, job_service, processing_service
 from app.services.job_service import WAKEUP_CHANNEL
 
 logger = get_logger("checkr.worker")
@@ -80,11 +81,45 @@ class Worker:
             async with maker() as db:
                 try:
                     await handler(db, job)
+                    await batch_service.update_job_ledger(
+                        db, processing_job_id=job.id, status="succeeded"
+                    )
                     await db.commit()
                 except Exception as exc:
                     await db.rollback()
                     logger.exception("Job %s failed", job.id)
-                    await job_service.mark_failed(job.id, str(exc), retry=True)
+                    retry = bool(getattr(exc, "retryable", True))
+                    failed = await job_service.mark_failed(
+                        job.id, str(exc), retry=retry
+                    )
+                    # A rescheduled job is not an exception yet. Only a
+                    # permanent failure (or exhausted retries) moves the script
+                    # to the exception queue.
+                    if (
+                        failed is not None
+                        and failed.status == JobStatus.FAILED
+                        and job.batch_id is not None
+                        and job.batch_script_id is not None
+                    ):
+                        async with maker() as batch_db:
+                            try:
+                                await batch_service.mark_script_exception(
+                                    batch_db,
+                                    submission_id=job.submission_id,
+                                    stage=job.job_type.value,
+                                    code="job_failed",
+                                    message=str(exc),
+                                )
+                                await batch_service.update_job_ledger(
+                                    batch_db,
+                                    processing_job_id=job.id,
+                                    status="failed",
+                                    error=str(exc),
+                                )
+                                await batch_db.commit()
+                            except Exception:
+                                await batch_db.rollback()
+                                logger.exception("Could not record batch exception")
                     return
         await job_service.mark_succeeded(job.id)
 

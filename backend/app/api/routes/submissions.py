@@ -17,7 +17,14 @@ from fastapi import (
 )
 from sqlalchemy import func, select
 
-from app.api.deps import CurrentUser, DbSession, OwnedSubmission, get_owned_exam
+from app.api.deps import (
+    CurrentUser,
+    DbSession,
+    MarksSubmission,
+    OwnedSubmission,
+    get_owned_exam,
+    require_permissions,
+)
 from app.api.rate_limit import limiter
 from app.db.enums import (
     JobType,
@@ -25,6 +32,7 @@ from app.db.enums import (
     UserRole,
 )
 from app.models.answer import Answer
+from app.models.batch import BatchScript
 from app.models.exam import Exam
 from app.models.job import ProcessingJob
 from app.models.submission import Submission
@@ -38,7 +46,8 @@ from app.schemas.submission import (
     SubmissionStatusOut,
     SubmissionUpdate,
 )
-from app.services import job_service, submission_service
+from app.services import job_service, rbac_service, submission_service
+from app.services.rbac_service import Permission
 from app.services.submission_service import UploadError
 from app.storage import get_storage
 
@@ -46,6 +55,57 @@ router = APIRouter(tags=["submissions"])
 
 _upload_limits = limiter(60, 60, scope="upload")
 _eval_limits = limiter(120, 60, scope="evaluate")
+
+
+async def _assert_reprocessable(db, submission: Submission) -> None:
+    """Reviewed/published work must be reopened, never silently regenerated."""
+    if submission.review_state in ("submitted", "published"):
+        raise HTTPException(
+            status_code=status.HTTP_409_CONFLICT,
+            detail="This review is submitted or published; reopen publication before reprocessing.",
+        )
+    script = (
+        await db.execute(
+            select(BatchScript).where(BatchScript.submission_id == submission.id)
+        )
+    ).scalar_one_or_none()
+    if script is not None and script.status.value not in {"draft", "exception"}:
+        raise HTTPException(
+            status_code=status.HTTP_409_CONFLICT,
+            detail="Only draft or exception scripts can be reprocessed; ready scripts are protected.",
+        )
+    reviewed = int(
+        (
+            await db.execute(
+                select(func.count())
+                .select_from(Answer)
+                .where(
+                    Answer.submission_id == submission.id,
+                    Answer.is_reviewed.is_(True),
+                )
+            )
+        ).scalar_one()
+    )
+    if reviewed:
+        raise HTTPException(
+            status_code=status.HTTP_409_CONFLICT,
+            detail="Reviewed answers cannot be reprocessed.",
+        )
+
+
+async def _assert_file_access(db, user, submission: Submission) -> None:
+    """Page/file access follows the same script assignment as marks."""
+    script = (
+        await db.execute(
+            select(BatchScript).where(BatchScript.submission_id == submission.id)
+        )
+    ).scalar_one_or_none()
+    if script is not None:
+        await rbac_service.assert_script_access(
+            db, user, script.id, permission=Permission.EXAM_READ
+        )
+    else:
+        await get_owned_exam(submission.exam_id, db, user)
 
 
 # --------------------------------------------------------------------------- #
@@ -64,6 +124,7 @@ async def upload_submissions(
     files: list[UploadFile] = File(...),
     student_name: str | None = Form(default=None),
     student_roll: str | None = Form(default=None),
+    _: None = Depends(require_permissions(Permission.EXAM_EDIT)),
 ) -> list[SubmissionOut]:
     """Upload one or more answer-sheet files.
 
@@ -140,6 +201,7 @@ async def list_submissions(
     search: str | None = Query(default=None, max_length=200),
     limit: int = Query(default=50, ge=1, le=200),
     offset: int = Query(default=0, ge=0),
+    _: None = Depends(require_permissions(Permission.MARKS_READ)),
 ) -> Page[SubmissionOut]:
     if exam_id is not None:
         await get_owned_exam(exam_id, db, user)  # authorisation
@@ -182,7 +244,7 @@ async def list_submissions(
 
 @router.get("/submissions/{submission_id}", response_model=SubmissionDetail)
 async def get_submission(
-    submission: OwnedSubmission, db: DbSession
+    submission: MarksSubmission, db: DbSession
 ) -> SubmissionDetail:
     full = await submission_service.get_submission(db, submission.id, with_pages=True)
     counts = await submission_service.ingroup_counts(db, submission.id)
@@ -246,7 +308,11 @@ async def submission_status(submission: OwnedSubmission, db: DbSession) -> Submi
 
 @router.patch("/submissions/{submission_id}", response_model=SubmissionOut)
 async def update_submission(
-    payload: SubmissionUpdate, submission: OwnedSubmission, db: DbSession
+    payload: SubmissionUpdate,
+    submission: OwnedSubmission,
+    db: DbSession,
+    user: CurrentUser,
+    _: None = Depends(require_permissions(Permission.BATCH_UPLOAD)),
 ) -> SubmissionOut:
     for field, value in payload.model_dump(exclude_unset=True).items():
         if value is not None:
@@ -257,7 +323,10 @@ async def update_submission(
 
 @router.delete("/submissions/{submission_id}", response_model=Message)
 async def delete_submission(
-    submission: OwnedSubmission, db: DbSession, user: CurrentUser
+    submission: OwnedSubmission,
+    db: DbSession,
+    user: CurrentUser,
+    _: None = Depends(require_permissions(Permission.EXAM_EDIT)),
 ) -> Message:
     await submission_service.delete_submission(db, submission=submission, actor=user)
     return Message(detail="Submission deleted.")
@@ -304,7 +373,7 @@ async def page_image(
     submission = await submission_service.get_submission(db, page.submission_id)
     if submission is None:
         raise HTTPException(status_code=status.HTTP_404_NOT_FOUND, detail="Page not found.")
-    await get_owned_exam(submission.exam_id, db, user)
+    await _assert_file_access(db, user, submission)
 
     key = {
         "processed": page.processed_storage_key or page.original_storage_key,
@@ -350,7 +419,9 @@ async def retry_page(
     submission = await submission_service.get_submission(db, page.submission_id)
     if submission is None:
         raise HTTPException(status_code=status.HTTP_404_NOT_FOUND, detail="Page not found.")
-    await get_owned_exam(submission.exam_id, db, user)
+    await _assert_file_access(db, user, submission)
+    await require_permissions(Permission.BATCH_RETRY)(user=user, db=db)
+    await _assert_reprocessable(db, submission)
 
     job = await job_service.enqueue(
         db,
@@ -378,7 +449,9 @@ async def reprocess_submission(
     force: bool = Query(default=False, description="Re-evaluate answers that already have a result."),
 ) -> JobOut:
     """Re-run the pipeline. With ``force=false`` completed work is reused."""
-    await get_owned_exam(submission.exam_id, db, user)
+    await _assert_file_access(db, user, submission)
+    await require_permissions(Permission.BATCH_RETRY)(user=user, db=db)
+    await _assert_reprocessable(db, submission)
 
     if force:
         submission.status = SubmissionStatus.ANSWERS_DETECTED

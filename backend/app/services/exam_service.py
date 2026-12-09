@@ -9,13 +9,14 @@ from sqlalchemy import func, select
 from sqlalchemy.ext.asyncio import AsyncSession
 from sqlalchemy.orm import selectinload
 
-from app.db.enums import ExamStatus, SubmissionStatus
+from app.db.enums import ExamStatus, ProcessingPolicy, SubmissionStatus, UserRole
 from app.models.answer import Answer
 from app.models.exam import Exam, MarkingCriterion, Question
+from app.models.governance import ExamAssignment
 from app.models.submission import Submission
 from app.models.user import User
 from app.schemas.exam import ExamCreate, ExamUpdate, QuestionCreate, QuestionUpdate
-from app.services import audit_service
+from app.services import audit_service, institution_service
 
 
 class ExamError(Exception):
@@ -62,6 +63,60 @@ async def list_exams(
     return list(rows), total
 
 
+async def list_accessible_exams(
+    db: AsyncSession,
+    *,
+    user: User,
+    status: ExamStatus | None = None,
+    search: str | None = None,
+    limit: int = 50,
+    offset: int = 0,
+) -> tuple[list[Exam], int]:
+    """List exams the caller may see, enforcing institution/assignment scope."""
+    from app.services import rbac_service
+
+    roles, provisioned = await rbac_service.active_roles(db, user)
+    if not provisioned:
+        return await list_exams(
+            db, owner_id=user.id, status=status, search=search, limit=limit, offset=offset
+        )
+
+    conditions = []
+    if roles & {UserRole.ADMIN, UserRole.EXAM_CELL, UserRole.AUDITOR}:
+        conditions.append(Exam.institution_id == user.institution_id)
+    elif roles & {
+        UserRole.UPLOADER,
+        UserRole.TEACHER,
+        UserRole.CHIEF_EXAMINER,
+    }:
+        assigned = select(ExamAssignment.exam_id).where(ExamAssignment.user_id == user.id)
+        conditions.append(Exam.id.in_(assigned))
+    else:
+        return [], 0
+
+    if status is not None:
+        conditions.append(Exam.status == status)
+    if search:
+        like = f"%{search.strip().lower()}%"
+        conditions.append(
+            func.lower(Exam.title).like(like)
+            | func.lower(Exam.subject).like(like)
+            | func.lower(func.coalesce(Exam.subject_code, "")).like(like)
+        )
+    base = select(Exam)
+    if conditions:
+        base = base.where(*conditions)
+    total = int(
+        (await db.execute(select(func.count()).select_from(base.subquery()))).scalar_one()
+    )
+    rows = (
+        await db.execute(
+            base.order_by(Exam.created_at.desc()).limit(limit).offset(offset)
+        )
+    ).scalars().all()
+    return list(rows), total
+
+
 async def get_exam(
     db: AsyncSession, exam_id: uuid.UUID, *, with_questions: bool = True
 ) -> Exam | None:
@@ -92,18 +147,57 @@ def _recompute_total(exam: Exam) -> None:
     )
 
 
+def rubric_problems(exam: Exam) -> list[str]:
+    """Return the reasons a rubric cannot be locked, if any."""
+    problems: list[str] = []
+    if not exam.questions:
+        problems.append("Add at least one question before locking the rubric.")
+    for question in exam.questions:
+        label = question.label or f"Q{question.number}"
+        if Decimal(str(question.max_marks or 0)) <= 0:
+            problems.append(f"{label} must have a positive maximum mark.")
+        if not question.criteria:
+            problems.append(f"{label} has no marking criteria.")
+            continue
+        criteria_total = sum(
+            (Decimal(str(c.max_marks or 0)) for c in question.criteria), Decimal("0")
+        )
+        if abs(criteria_total - Decimal(str(question.max_marks or 0))) > Decimal("0.01"):
+            problems.append(
+                f"{label} criteria total {criteria_total:g} does not equal "
+                f"the question maximum {float(question.max_marks):g}."
+            )
+    return problems
+
+
+def ensure_rubric_editable(exam: Exam) -> None:
+    from app.db.enums import RubricStatus
+
+    if exam.rubric_status != RubricStatus.DRAFT:
+        raise ExamError(
+            "This rubric is locked. Create a new rubric version before editing "
+            "questions or criteria."
+        )
+
+
 async def create_exam(db: AsyncSession, *, owner: User, data: ExamCreate) -> Exam:
+    institution = await institution_service.ensure_user_institution(db, owner)
     exam = Exam(
         owner_id=owner.id,
+        institution_id=institution.id,
         title=data.title.strip(),
         subject=data.subject.strip(),
         subject_code=data.subject_code,
         course=data.course,
         academic_year=data.academic_year,
+        semester=getattr(data, "semester", None),
         exam_date=data.exam_date,
         duration_minutes=data.duration_minutes,
         instructions=data.instructions,
+        selection_rules=list(data.selection_rules or []),
         status=data.status,
+        processing_policy=getattr(data, "processing_policy", None) or ProcessingPolicy.CLOUD_FULL,
+        blind_first_default=bool(getattr(data, "blind_first_default", False)),
     )
     db.add(exam)
     await db.flush()
@@ -111,8 +205,13 @@ async def create_exam(db: AsyncSession, *, owner: User, data: ExamCreate) -> Exa
     for index, q in enumerate(data.questions):
         await add_question(db, exam=exam, data=q, order_index=index)
 
-    await db.refresh(exam, attribute_names=["questions"])
+    full = await get_exam(db, exam.id)
+    exam = full or exam
     _recompute_total(exam)
+    if data.status == ExamStatus.ACTIVE:
+        problems = rubric_problems(exam)
+        if problems:
+            raise ExamError(" ".join(problems))
     await db.flush()
     await audit_service.record(
         db,
@@ -138,6 +237,11 @@ async def update_exam(
     for field, value in payload.items():
         if value is not None:
             setattr(exam, field, value)
+    if exam.status == ExamStatus.ACTIVE:
+        full = await get_exam(db, exam.id)
+        problems = rubric_problems(full) if full is not None else []
+        if problems:
+            raise ExamError(" ".join(problems))
     await db.flush()
     await audit_service.record(
         db,
@@ -153,6 +257,8 @@ async def update_exam(
 
 
 async def delete_exam(db: AsyncSession, *, exam: Exam, actor: User) -> None:
+    if exam.published_at is not None:
+        raise ExamError("Published results cannot be deleted. Reopen them first.")
     await audit_service.record(
         db,
         action="exam.deleted",
@@ -173,6 +279,7 @@ async def add_question(
     data: QuestionCreate,
     order_index: int | None = None,
 ) -> Question:
+    ensure_rubric_editable(exam)
     question = Question(
         exam_id=exam.id,
         number=data.number,
@@ -210,6 +317,7 @@ async def update_question(
     actor: User,
     data: QuestionUpdate,
 ) -> Question:
+    ensure_rubric_editable(exam)
     payload = data.model_dump(exclude_unset=True)
     criteria = payload.pop("criteria", None)
 
@@ -258,6 +366,7 @@ async def update_question(
 async def delete_question(
     db: AsyncSession, *, exam: Exam, question: Question, actor: User
 ) -> None:
+    ensure_rubric_editable(exam)
     label = question.label
     await db.delete(question)
     await db.flush()

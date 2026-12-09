@@ -112,18 +112,59 @@ class MockProvider:
         if not image_bytes:
             raise AIProviderError("Empty page image supplied to OCR.", retryable=False)
 
+        # A genuinely blank page must produce no transcription, so the
+        # "no answer detected" flagging path stays exercised.
+        try:
+            from io import BytesIO
+
+            from PIL import Image, ImageStat
+
+            with Image.open(BytesIO(image_bytes)) as img:
+                # The deterministic fixture treats a very small canvas as a
+                # blank/missing page; real providers use the actual pixels.
+                if img.width < 400 or img.height < 400:
+                    return OCRPageResult(
+                        text="",
+                        confidence=0.0,
+                        regions=[],
+                        raw={"mock": True, "blank": True, "page_number": page_number},
+                        model=self.model,
+                        provider=self.name,
+                        prompt_version=prompt_version,
+                        is_mock=True,
+                    )
+                grey = img.convert("L")
+                if ImageStat.Stat(grey).stddev[0] < 0.1:
+                    return OCRPageResult(
+                        text="",
+                        confidence=0.0,
+                        regions=[],
+                        raw={"mock": True, "blank": True, "page_number": page_number},
+                        model=self.model,
+                        provider=self.name,
+                        prompt_version=prompt_version,
+                        is_mock=True,
+                    )
+        except Exception:
+            pass
+
         seed = _stable_seed(self._salt, page_number, len(image_bytes), image_bytes[:64])
         text = _pick(_TRANSCRIPTION_POOL, seed)
+
+        # Give the deterministic fixture a question heading so the heuristic
+        # segmenter can map the first block to Q1. Without this the mock text
+        # would be unassigned and every award would (correctly) fail the
+        # evidence-substring rule.
+        lines = text.splitlines()
+        if lines:
+            lines[0] = f"Q1. {lines[0].strip()}"
+            text = "\n".join(lines)
 
         # Confidence spread 0.55 - 0.96 so flagging paths are exercised.
         confidence = round(0.55 + (seed % 42) / 100.0, 2)
 
-        # Occasionally simulate an illegible page: the provider refuses to guess.
-        if confidence < 0.62:
-            text = (
-                "[MOCK OCR] Some handwriting on this page could not be read "
-                "confidently. Manual review recommended."
-            )
+        # Low-confidence pages keep their text but are flagged by the normal
+        # confidence thresholds; the fixture never invents unreadable output.
 
         regions = [
             {
@@ -148,6 +189,21 @@ class MockProvider:
             prompt_version=prompt_version,
             is_mock=True,
         )
+
+    async def extract_rubric(
+        self,
+        *,
+        system: str,
+        user: str,
+        images: list[bytes] | None = None,
+    ) -> dict:
+        """Deterministic empty draft; tests inject explicit fixtures instead."""
+        return {
+            "exam": {"title": None, "subject": None, "total_marks": None},
+            "questions": [],
+            "selection_rules": [],
+            "warnings": ["The deterministic mock does not infer a rubric."],
+        }
 
     # ------------------------------------------------------------------ #
     # Evaluation

@@ -10,10 +10,11 @@ import { Link, NavLink, Outlet, useLocation, useNavigate } from "react-router-do
 
 import { useAuth } from "@/auth/AuthContext";
 import { Icon } from "@/components/ui/Icon";
-import { apiRequest } from "@/lib/api";
+import { apiRequest, reviewApi } from "@/lib/api";
 import { aiStatusMeta } from "@/lib/aiStatus";
 import { initials } from "@/lib/format";
-import type { AppSettings, Page, Submission, User } from "@/lib/types";
+import { canAccessPath, canReview, navigationForRole, type RoleNavItem } from "@/lib/navigation";
+import type { AppSettings, User } from "@/lib/types";
 
 export interface Crumb {
   label: string;
@@ -36,28 +37,12 @@ export function useCrumbs(crumbs: Crumb[], deps: unknown[] = []) {
   }, [key, ...deps]);
 }
 
-interface NavItem {
-  to: string;
-  label: string;
-  icon: string;
-  end?: boolean;
-}
-
-const NAV_ITEMS: NavItem[] = [
-  { to: "/", label: "Dashboard", icon: "dashboard", end: true },
-  { to: "/exams", label: "Examinations", icon: "menu_book" },
-  { to: "/answer-sheets", label: "Answer Sheets", icon: "description" },
-  { to: "/evaluation", label: "Evaluation", icon: "check_box" },
-  { to: "/results", label: "Results", icon: "bar_chart" },
-  { to: "/settings", label: "Settings", icon: "settings" },
-];
-
 function NavRow({
   item,
   badge,
   onNavigate,
 }: {
-  item: NavItem;
+  item: RoleNavItem;
   badge?: number;
   onNavigate?: () => void;
 }) {
@@ -123,6 +108,17 @@ function SidebarContent({
 }) {
   const navigate = useNavigate();
   const [accountOpen, setAccountOpen] = useState(false);
+  const items = navigationForRole(user?.role);
+  const deskLabel =
+    user?.role === "student"
+      ? "Student results"
+      : user?.role === "uploader"
+        ? "Script intake"
+        : user?.role === "auditor"
+          ? "Audit desk"
+          : user?.role === "platform_operator" || user?.role === "institution_admin"
+            ? "Administration"
+            : "Evaluation hub";
 
   return (
     <div className="flex h-full min-h-0 flex-col justify-between">
@@ -132,14 +128,18 @@ function SidebarContent({
         </div>
         <div className="p-space-md">
           <div className="px-space-sm pb-space-xs font-mono text-[9px] font-medium uppercase tracking-[0.16em] text-desk-muted">
-            Evaluation hub
+            {deskLabel}
           </div>
           <nav className="flex flex-col gap-0.5" aria-label="Main navigation">
-            {NAV_ITEMS.map((item) => (
+            {items.map((item) => (
               <NavRow
                 key={item.to}
                 item={item}
-                badge={item.to === "/evaluation" ? (pendingReview ?? undefined) : undefined}
+                badge={
+                  item.to === "/evaluation" && canReview(user?.role)
+                    ? (pendingReview ?? undefined)
+                    : undefined
+                }
                 onNavigate={onNavigate}
               />
             ))}
@@ -225,13 +225,18 @@ export function AppShell() {
     apiRequest<AppSettings>("/settings")
       .then((s) => !cancelled && setSettings(s))
       .catch(() => undefined);
-    apiRequest<Page<Submission>>("/submissions", { query: { status: "ready_for_review", limit: 1 } })
-      .then((page) => !cancelled && setPendingReview(page.total))
-      .catch(() => undefined);
+    if (canReview(user?.role)) {
+      reviewApi
+        .queue()
+        .then((items) => !cancelled && setPendingReview(items.length))
+        .catch(() => undefined);
+    } else {
+      setPendingReview(null);
+    }
     return () => {
       cancelled = true;
     };
-  }, []);
+  }, [user?.role]);
 
   useEffect(() => {
     setNavOpen(false);
@@ -377,23 +382,25 @@ export function AppShell() {
                   );
                 })()
               ) : null}
-              <Link
-                to="/evaluation"
-                aria-label={
-                  pendingReview
-                    ? `${pendingReview} scripts ready for review`
-                    : "Open the evaluation queue"
-                }
-                title={pendingReview ? `${pendingReview} scripts ready for review` : "Evaluation queue"}
-                className="relative flex h-8 w-8 items-center justify-center rounded text-desk-muted transition-colors hover:bg-desk-raised hover:text-desk-text"
-              >
-                <Icon name="fact_check" className="text-[20px]" />
-                {pendingReview ? (
-                  <span className="absolute -right-1 -top-1 min-w-[16px] rounded border border-review-border bg-review-bg px-1 text-center font-mono text-[9px] font-semibold leading-4 text-review-fg">
-                    {pendingReview > 99 ? "99+" : pendingReview}
-                  </span>
-                ) : null}
-              </Link>
+              {canAccessPath(user?.role, "/evaluation") ? (
+                <Link
+                  to="/evaluation"
+                  aria-label={
+                    pendingReview
+                      ? `${pendingReview} scripts ready for review`
+                      : "Open the evaluation queue"
+                  }
+                  title={pendingReview ? `${pendingReview} scripts ready for review` : "Evaluation queue"}
+                  className="relative flex h-8 w-8 items-center justify-center rounded text-desk-muted transition-colors hover:bg-desk-raised hover:text-desk-text"
+                >
+                  <Icon name="fact_check" className="text-[20px]" />
+                  {pendingReview ? (
+                    <span className="absolute -right-1 -top-1 min-w-[16px] rounded border border-review-border bg-review-bg px-1 text-center font-mono text-[9px] font-semibold leading-4 text-review-fg">
+                      {pendingReview > 99 ? "99+" : pendingReview}
+                    </span>
+                  ) : null}
+                </Link>
+              ) : null}
               <Link
                 to="/settings"
                 aria-label="Account settings"
@@ -415,9 +422,9 @@ export function AppShell() {
 }
 
 /**
- * Banner shown when local inference cannot serve requests. Replaces the old
- * mock-mode notice: the backend reports the exact problem (Ollama stopped,
- * model not installed, capability disabled) and the message here is verbatim.
+ * Banner shown when local inference cannot serve requests. The backend reports
+ * the exact problem (Ollama stopped, model not installed, capability disabled)
+ * and the message here is verbatim.
  */
 export function AiStatusBanner({ detail, children }: { detail?: string; children?: ReactNode }) {
   return (

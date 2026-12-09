@@ -56,26 +56,6 @@ services:
   # idempotent, so repeated `up` calls are safe; running it here (instead of
   # inline in the backend command) keeps creation reproducible from a clean
   # volume and lets the API start only once the login account exists.
-  seed:
-    build:
-      context: ./backend
-    command: ["python", "-m", "app.db.seed"]
-    env_file:
-      - .env
-    environment:
-      DATABASE_URL: postgresql+asyncpg://checkr:checkr@postgres:5432/checkr
-      DATABASE_URL_SYNC: postgresql+psycopg://checkr:checkr@postgres:5432/checkr
-      STORAGE_PATH: /data/storage
-    volumes:
-      - ./backend:/app
-      - checkr_storage:/data/storage
-    depends_on:
-      migrate:
-        condition: service_completed_successfully
-      postgres:
-        condition: service_healthy
-    restart: "no"
-
   backend:
     build:
       context: ./backend
@@ -97,8 +77,6 @@ services:
       - ./backend:/app
       - checkr_storage:/data/storage
     depends_on:
-      seed:
-        condition: service_completed_successfully
       migrate:
         condition: service_completed_successfully
       postgres:

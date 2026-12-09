@@ -218,8 +218,34 @@ async def test_ocr_is_cached_and_not_repeated(client, db):
     assert after[0].id == before[0].id
 
 
-async def test_answers_flagged_when_no_content_detected(client, db):
+async def test_answers_flagged_when_no_content_detected(client, db, monkeypatch):
     """A blank page must not be confidently graded — it is flagged instead."""
+
+    class BlankOCRProvider:
+        name = "mock"
+        model = "checkr-mock-vision"
+        is_mock = True
+
+        async def require_available(self):
+            return None
+
+        async def transcribe_page(
+            self, image_bytes, *, page_number, prompt_version="", previous_context=None
+        ):
+            from app.ai.types import OCRPageResult
+
+            return OCRPageResult(
+                text="",
+                confidence=0.0,
+                regions=[],
+                raw={"mock": True, "blank": True},
+                model=self.model,
+                provider=self.name,
+                prompt_version=prompt_version,
+                is_mock=True,
+            )
+
+    monkeypatch.setattr(processing_service, "get_provider", lambda: BlankOCRProvider())
     data = await register_and_login(client)
     headers = auth_header(data["access_token"])
     exam = await create_exam_with_questions(client, headers)

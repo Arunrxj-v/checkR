@@ -11,18 +11,19 @@ from __future__ import annotations
 import uuid
 from datetime import UTC, datetime
 
-from fastapi import APIRouter, Query
+from fastapi import APIRouter, Depends, Query
 from sqlalchemy import func, select
 
 from app import __version__
 from app.ai.base import AIProviderError
 from app.ai.factory import get_provider
-from app.api.deps import CurrentUser, DbSession
+from app.api.deps import CurrentUser, DbSession, require_permissions
 from app.core.config import settings
 from app.core.logging import get_logger
 from app.db.enums import QuestionType
 from app.models.audit import AuditLog
 from app.schemas.common import HealthResponse, Page
+from app.services.rbac_service import Permission
 from app.storage import storage_health
 
 logger = get_logger(__name__)
@@ -303,7 +304,10 @@ async def get_settings(user: CurrentUser, db: DbSession) -> dict:
     }
 
 
-@router.post("/system/ai/probe")
+@router.post(
+    "/system/ai/probe",
+    dependencies=[Depends(require_permissions(Permission.SYSTEM_ADMIN))],
+)
 async def probe_ai(
     user: CurrentUser, db: DbSession, force: bool = Query(default=False)
 ) -> dict:
@@ -356,9 +360,27 @@ async def audit_logs(
 
     Teachers see their own actions; only admins see every actor's entries.
     """
+    from app.db.enums import UserRole
+    from app.services import rbac_service
+
+    roles, provisioned = await rbac_service.active_roles(db, user)
+    privileged = bool(
+        roles
+        & {
+            UserRole.ADMIN,
+            UserRole.INSTITUTION_ADMIN,
+            UserRole.AUDITOR,
+            UserRole.CHIEF_EXAMINER,
+        }
+    )
     conditions = []
-    if user.role.value != "admin":
+    if not privileged:
         conditions.append(AuditLog.actor_id == user.id)
+    elif user.institution_id is not None and UserRole.PLATFORM_OPERATOR not in roles:
+        # Every institution-bound privileged role, including chief examiner,
+        # is scoped to its own institution. Only the platform operator (and a
+        # legacy admin without an institution) may read across tenants.
+        conditions.append(AuditLog.institution_id == user.institution_id)
     if entity_type:
         conditions.append(AuditLog.entity_type == entity_type)
     if entity_id:
@@ -384,6 +406,8 @@ async def audit_logs(
             "action": row.action,
             "entity_type": row.entity_type,
             "entity_id": str(row.entity_id) if row.entity_id else None,
+            "institution_id": str(row.institution_id) if row.institution_id else None,
+            "request_id": row.request_id,
             "actor_email": row.actor_email,
             "actor_role": row.actor_role,
             "description": row.description,

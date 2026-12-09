@@ -932,6 +932,23 @@ class OllamaProvider:
     # ------------------------------------------------------------------ #
     # Capability 2: answer evaluation (text-only — evaluation model)
     # ------------------------------------------------------------------ #
+    async def extract_rubric(
+        self,
+        *,
+        system: str,
+        user: str,
+        images: list[bytes] | None = None,
+    ) -> dict[str, Any]:
+        """Use the evaluation model for strict rubric extraction."""
+        return await self._chat(
+            system,
+            user,
+            images or [],
+            model=self.evaluation_model,
+            role="evaluation",
+            temperature=0.0,
+        )
+
     async def evaluate_answer(
         self, context: EvaluationContext, *, prompt_version: str
     ) -> AnswerEvaluationResult:

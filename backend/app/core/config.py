@@ -56,15 +56,9 @@ class Settings(BaseSettings):
     #: when it is a deliberate decision for the deployment.
     self_registration_enabled: bool = False
 
-    #: Tri-state override for the development demo-credentials hint.
-    #: ``None`` -> shown in development only; ``False`` -> never; ``True`` ->
-    #: shown wherever it is safe (never in production, whatever this says).
-    expose_demo_credentials: bool | None = None
-
     # --- AI ---
-    # CheckR runs entirely on local inference: Ollama is the only runtime used
-    # by the application workflow. ``mock`` exists for the test suite and the
-    # development seed only; it is never selected implicitly.
+    # ``mock`` exists only for the automated test suite; it is never selected
+    # implicitly and is refused outside ENVIRONMENT=test.
     ai_provider: AIProviderName = "ollama"
     ai_api_key: str = ""
     ai_model: str = ""
@@ -125,10 +119,29 @@ class Settings(BaseSettings):
     worker_poll_interval_seconds: float = 2.0
     worker_max_attempts: int = 3
 
-    # --- Seed ---
-    seed_on_startup: bool = True
-    seed_teacher_email: str = "teacher@checkr.edu"
-    seed_teacher_password: str = "CheckR!2026"
+    # --- Institution defaults ---
+    #: Legacy/test accounts are attached to this institution on first write.
+    #: Provisioned accounts receive an explicit membership instead.
+    default_institution_name: str = "CheckR University"
+    default_institution_slug: str = "checkr-university"
+
+    # --- AI routing / cost ---
+    ai_ocr_provider: str = ""
+    ai_ocr_model: str = ""
+    ai_evaluation_provider: str = ""
+    ai_evaluation_model: str = ""
+    #: Comma-separated provider names disabled by the operator.
+    ai_provider_kill_switch: str = ""
+    ai_monthly_budget_usd: float = 0.0
+    ai_exam_budget_usd: float = 0.0
+    ai_batch_budget_usd: float = 0.0
+    ai_budget_alert_ratio: float = 0.8
+    #: USD per million input/output tokens used to estimate spend when the
+    #: provider does not return billing usage. Zero means "not configured".
+    ai_input_cost_per_million_usd: float = 0.0
+    ai_output_cost_per_million_usd: float = 0.0
+    #: Days after publication during which a student may request revaluation.
+    revaluation_window_days: int = 14
 
     # ------------------------------------------------------------------ #
     # Derived helpers
@@ -140,26 +153,6 @@ class Settings(BaseSettings):
     @property
     def is_testing(self) -> bool:
         return self.environment == "test"
-
-    @property
-    def show_demo_credentials(self) -> bool:
-        """Whether the sign-in screen may display the seeded demo account.
-
-        Demo credentials are a development affordance and are never surfaced in
-        production, whatever the configuration says.
-        """
-        if self.is_production:
-            return False
-        if self.expose_demo_credentials is not None:
-            return self.expose_demo_credentials
-        return self.environment == "development"
-
-    @property
-    def demo_credentials(self) -> tuple[str, str] | None:
-        """Seeded sign-in hint, present only when it is both safe and accurate."""
-        if not (self.show_demo_credentials and self.seed_on_startup):
-            return None
-        return (self.seed_teacher_email, self.seed_teacher_password)
 
     @property
     def ocr_model(self) -> str:
@@ -219,11 +212,8 @@ class Settings(BaseSettings):
             )
         if self.is_production and self.storage_provider == "s3" and not self.s3_bucket:
             out.append("STORAGE_PROVIDER=s3 but S3_BUCKET is empty.")
-        if self.is_production and self.expose_demo_credentials:
-            out.append(
-                "EXPOSE_DEMO_CREDENTIALS is set, but demo credentials are never "
-                "exposed in production. The setting is ignored."
-            )
+        if self.is_production and self.debug:
+            out.append("DEBUG is true in production; tracebacks will not be returned.")
         return out
 
 

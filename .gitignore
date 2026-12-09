@@ -38,3 +38,6 @@ media/
 
 # --- Build artifacts ---
 *.sqlite3
+
+# --- Local database backups (never commit) ---
+backup-*.sql

@@ -44,6 +44,12 @@ class ProcessingJob(UUIDPrimaryKeyMixin, TimestampMixin, Base):
     submission_id: Mapped[uuid.UUID | None] = mapped_column(
         Uuid(as_uuid=True), ForeignKey("submissions.id", ondelete="CASCADE"), index=True
     )
+    batch_id: Mapped[uuid.UUID | None] = mapped_column(
+        Uuid(as_uuid=True), ForeignKey("exam_batches.id", ondelete="SET NULL"), index=True
+    )
+    batch_script_id: Mapped[uuid.UUID | None] = mapped_column(
+        Uuid(as_uuid=True), ForeignKey("batch_scripts.id", ondelete="SET NULL"), index=True
+    )
     answer_id: Mapped[uuid.UUID | None] = mapped_column(
         Uuid(as_uuid=True), ForeignKey("answers.id", ondelete="CASCADE"), index=True
     )

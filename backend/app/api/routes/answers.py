@@ -10,10 +10,17 @@ from fastapi import APIRouter, Depends, HTTPException, Query, status
 from sqlalchemy import select
 from sqlalchemy.orm import selectinload
 
-from app.api.deps import CurrentUser, DbSession, OwnedAnswer, OwnedSubmission
+from app.api.deps import (
+    CurrentUser,
+    DbSession,
+    MarksSubmission,
+    OwnedAnswer,
+    ReviewAnswer,
+)
 from app.api.rate_limit import limiter
-from app.db.enums import JobType
+from app.db.enums import EvaluationStatus, JobType
 from app.models.answer import Answer, AnswerRegion, OCRResult
+from app.models.evaluation import Evaluation
 from app.models.exam import Question
 from app.models.submission import SubmissionPage
 from app.schemas.answer import (
@@ -65,7 +72,7 @@ async def _submission_pages(db: DbSession, submission_id: uuid.UUID) -> list[Sub
 
 @router.get("/submissions/{submission_id}/answers", response_model=list[AnswerOut])
 async def list_answers(
-    submission: OwnedSubmission, db: DbSession
+    submission: MarksSubmission, db: DbSession
 ) -> list[AnswerOut]:
     answers = (
         await db.execute(
@@ -241,6 +248,11 @@ async def evaluate_answer(
     force: bool = Query(default=True, description="Re-evaluate even if a result exists."),
 ) -> JobOut:
     """Queue an (re-)evaluation of a single answer."""
+    if answer.is_reviewed:
+        raise HTTPException(
+            status_code=status.HTTP_409_CONFLICT,
+            detail="This answer has a teacher decision; reopen publication before re-evaluating.",
+        )
     job = await job_service.enqueue(
         db,
         job_type=JobType.EVALUATE_ANSWER,
@@ -269,6 +281,25 @@ async def correct_transcription(
     """
     previous = answer.transcription
     answer.transcription = payload.transcription
+    # The transcript changed, so any stored evidence may no longer be a
+    # verbatim quote. Supersede the AI evaluation and ask the examiner to
+    # re-evaluate; the AI score itself is retained for audit.
+    stale = (
+        await db.execute(
+            select(Evaluation).where(
+                Evaluation.answer_id == answer.id,
+                Evaluation.status == EvaluationStatus.VALID,
+            )
+        )
+    ).scalars().all()
+    for evaluation in stale:
+        evaluation.status = EvaluationStatus.SUPERSEDED
+    if stale:
+        answer.is_flagged = True
+        answer.flag_reason = (
+            "Transcript corrected after evaluation; re-evaluate before accepting "
+            "the AI evidence."
+        )
     # The teacher read the script: the handwriting is no longer "uncertain".
     answer.is_handwriting_uncertain = False
     answer.detection_meta = {
@@ -346,7 +377,7 @@ async def correct_page_mapping(
 @router.put("/answers/{answer_id}/review", response_model=AnswerDetail)
 async def review_answer(
     payload: ReviewRequest,
-    answer: OwnedAnswer,
+    answer: ReviewAnswer,
     db: DbSession,
     user: CurrentUser,
 ) -> AnswerDetail:

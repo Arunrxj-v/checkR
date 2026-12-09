@@ -27,6 +27,9 @@ export function SettingsPage() {
   const settings = settingsQuery.data;
   const ai = settings?.ai;
   const aiMeta = aiStatusMeta(ai?.status);
+  // Model probes are platform-operator actions; an institution administrator
+  // still sees the audit trail and profile settings.
+  const canProbe = user?.role === "platform_operator" || user?.role === "admin";
 
   // Real model check: once settings load, run an actual inference request so
   // "Ready" always comes from a real Ollama call — never from a cached label.
@@ -41,7 +44,7 @@ export function SettingsPage() {
   });
   const probedRef = useRef(false);
   useEffect(() => {
-    if (!settings || probedRef.current) return;
+    if (!settings || !canProbe || probedRef.current) return;
     probedRef.current = true;
     probeMutation.mutate(false);
     // eslint-disable-next-line react-hooks/exhaustive-deps
@@ -197,7 +200,7 @@ export function SettingsPage() {
                   type="button"
                   className="btn-secondary px-space-sm py-1  text-label-sm"
                   onClick={() => probeMutation.mutate(true)}
-                  disabled={probeMutation.isPending}
+                  disabled={probeMutation.isPending || !canProbe}
                 >
                   {probeMutation.isPending ? <Spinner className="h-3 w-3" /> : null}
                   Run model check
@@ -214,7 +217,7 @@ export function SettingsPage() {
                 type="button"
                 className="shrink-0 font-mono text-[11px] underline-offset-2 hover:underline"
                 onClick={() => probeMutation.mutate(true)}
-                disabled={probeMutation.isPending}
+                disabled={probeMutation.isPending || !canProbe}
                 title="Send a real inference request to Ollama"
               >
                 {probeMutation.isPending ? "Checking…" : "Re-check"}

@@ -7,14 +7,12 @@ the real pipeline (OCR -> segmentation -> evaluation) against the local Ollama
 server, and then walks the teacher through accept/override so provenance and
 score separation are verified against genuine model output.
 
-It is skipped automatically when Ollama is unreachable or either model is not
-installed, so the normal suite stays offline and fast. Force-skip with::
+Real-provider tests are opt-in: the normal suite never calls a model. Run this
+test explicitly (and print the model's output) with::
 
-    CHECKR_SKIP_OLLAMA_TESTS=1 pytest tests/test_ollama_integration.py
+    CHECKR_RUN_OLLAMA_TESTS=1 pytest tests/test_ollama_integration.py -q -s
 
-Run it explicitly (and print the model's output) with::
-
-    pytest tests/test_ollama_integration.py -q -s
+The test also skips when the endpoint is unreachable or either model is absent.
 """
 
 from __future__ import annotations
@@ -47,8 +45,8 @@ from tests.test_pipeline import _run_pipeline, _upload
 # Skip logic: only run when a real local runtime is present
 # --------------------------------------------------------------------------- #
 def _runtime_ready() -> tuple[bool, str]:
-    if os.environ.get("CHECKR_SKIP_OLLAMA_TESTS") == "1":
-        return False, "CHECKR_SKIP_OLLAMA_TESTS=1"
+    if os.environ.get("CHECKR_RUN_OLLAMA_TESTS") != "1":
+        return False, "real-provider tests are opt-in (CHECKR_RUN_OLLAMA_TESTS=1)"
     try:
         resp = httpx.get(f"{settings.ollama_base_url}/api/tags", timeout=2.0)
         resp.raise_for_status()

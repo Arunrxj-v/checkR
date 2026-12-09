@@ -23,7 +23,6 @@ os.environ.update(
         "STORAGE_PROVIDER": "local",
         "AI_PROVIDER": "mock",
         "AI_API_KEY": "",
-        "SEED_ON_STARTUP": "false",
         "WORKER_ENABLED": "false",
         "JWT_SECRET": "test-secret-key-for-checkr-tests-only-0123456789",
         "AI_CONFIDENCE_HIGH": "0.85",

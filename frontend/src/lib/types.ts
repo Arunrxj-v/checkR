@@ -1,9 +1,141 @@
 // Types mirroring the FastAPI schemas exactly. Kept hand-written (rather than
 // generated) so the workspace can reason about every field the UI renders.
 
-export type UserRole = "admin" | "teacher" | "evaluator" | "student";
+export type UserRole =
+  | "platform_operator"
+  | "institution_admin"
+  | "exam_cell"
+  | "uploader"
+  | "teacher"
+  | "chief_examiner"
+  | "auditor"
+  | "student"
+  // Legacy roles retained by the backend for existing deployments.
+  | "admin"
+  | "evaluator";
 
 export type ExamStatus = "draft" | "active" | "archived";
+
+export type RubricStatus = "draft" | "locked" | "superseded";
+
+export type ProcessingPolicy =
+  | "local_only"
+  | "hybrid_ocr_local"
+  | "hybrid_escalation"
+  | "cloud_full";
+
+export type AssignmentRole = "uploader" | "teacher" | "chief_examiner";
+
+export type BatchStatus =
+  | "draft"
+  | "submitted"
+  | "ingesting"
+  | "ocr_running"
+  | "ocr_complete"
+  | "segmenting"
+  | "evaluation_running"
+  | "evaluation_complete"
+  | "ready_for_review"
+  | "teacher_review"
+  | "review_complete"
+  | "results_ready"
+  | "published";
+
+export type ScriptStatus =
+  | "draft"
+  | "submitted"
+  | "ingesting"
+  | "ocr_running"
+  | "ocr_complete"
+  | "segmenting"
+  | "evaluation_running"
+  | "evaluation_complete"
+  | "ready_for_review"
+  | "teacher_review"
+  | "review_complete"
+  | "results_ready"
+  | "published"
+  | "exception";
+
+export type ExceptionStatus = "open" | "resolved" | "waived";
+
+export type PublicationStatus = "draft" | "published" | "reopened";
+
+export type PaperKind = "question_paper" | "answer_key";
+
+export type RubricExtractionStatus =
+  | "queued"
+  | "extracting"
+  | "parsing"
+  | "validating"
+  | "draft_ready"
+  | "failed"
+  | "applied"
+  | "discarded";
+
+export interface SourceReference {
+  document: "question_paper" | "answer_key";
+  page: number;
+  excerpt: string;
+}
+
+export interface ExtractionCriterion {
+  description: string;
+  max_marks: number;
+  source: SourceReference | null;
+}
+
+export interface ExtractionQuestion {
+  number: string;
+  text: string;
+  max_marks: number;
+  question_type: string;
+  expected_answer: string | null;
+  keywords: string[];
+  criteria: ExtractionCriterion[];
+  selection_group: string | null;
+  source: SourceReference;
+  confidence: number;
+  warnings: string[];
+}
+
+export interface SelectionRule {
+  group: string;
+  choose: number;
+  of: number;
+  marks: number | null;
+}
+
+export interface RubricDraft {
+  exam: { title: string | null; subject: string | null; total_marks: number | null };
+  questions: ExtractionQuestion[];
+  selection_rules: SelectionRule[];
+  warnings: string[];
+}
+
+export interface ExtractionValidation {
+  valid: boolean;
+  requires_override: boolean;
+  question_count: number;
+  computed_total_marks: number;
+  warnings: string[];
+}
+
+export interface RubricExtraction {
+  id: string;
+  exam_id: string;
+  status: RubricExtractionStatus;
+  provider: string | null;
+  model: string | null;
+  prompt_version: string | null;
+  confidence: number | null;
+  warnings: string[];
+  error: string | null;
+  draft: RubricDraft | null;
+  validation: ExtractionValidation | null;
+  created_at: string;
+  applied_at: string | null;
+}
 
 export type QuestionType =
   | "short_answer"
@@ -65,8 +197,6 @@ export interface TokenResponse {
 export interface AuthEnvironment {
   environment: string;
   self_registration_enabled: boolean;
-  /** Development-only. The server returns `null` in production, always. */
-  demo_credentials: { email: string; password: string } | null;
 }
 
 export interface Page<T> {
@@ -81,6 +211,7 @@ export interface Criterion {
   name: string;
   description: string | null;
   max_marks: number;
+  source_reference?: SourceReference | null;
   order_index: number;
 }
 
@@ -95,6 +226,7 @@ export interface Question {
   expected_answer: string | null;
   keywords: string[];
   guidance: string | null;
+  source_reference?: SourceReference | null;
   order_index: number;
   criteria: Criterion[];
 }
@@ -102,23 +234,215 @@ export interface Question {
 export interface Exam {
   id: string;
   owner_id: string;
+  institution_id: string | null;
   title: string;
   subject: string;
   subject_code: string | null;
   course: string | null;
   academic_year: string | null;
+  semester: string | null;
   exam_date: string | null;
   duration_minutes: number | null;
   instructions: string | null;
   status: ExamStatus;
   total_marks: number;
   question_count: number;
+  rubric_status: RubricStatus;
+  rubric_version: number;
+  locked_at: string | null;
+  published_at: string | null;
+  processing_policy: ProcessingPolicy;
+  blind_first_default: boolean;
+  has_question_paper: boolean;
+  has_answer_key: boolean;
+  selection_rules?: SelectionRule[];
   created_at: string;
   updated_at: string;
 }
 
 export interface ExamDetail extends Exam {
   questions: Question[];
+}
+
+// --------------------------------------------------------------------------- //
+// Rubric governance, papers and assignments
+// --------------------------------------------------------------------------- //
+export interface RubricVersion {
+  id: string;
+  exam_id: string;
+  version: number;
+  status: RubricStatus;
+  checksum: string;
+  locked_at: string | null;
+  created_at: string;
+}
+
+export interface PaperMetadataEntry {
+  uploaded: boolean;
+  filename: string | null;
+}
+
+export interface ExamPapers {
+  question_paper: PaperMetadataEntry;
+  answer_key: PaperMetadataEntry;
+}
+
+export interface PaperUploadResult {
+  kind: PaperKind;
+  filename: string | null;
+  size_bytes: number;
+}
+
+export interface Assignment {
+  id: string;
+  exam_id: string;
+  user_id: string;
+  role: AssignmentRole;
+  user_email: string | null;
+  user_name: string | null;
+  created_at: string;
+}
+
+// --------------------------------------------------------------------------- //
+// Batch intake
+// --------------------------------------------------------------------------- //
+export interface Batch {
+  id: string;
+  exam_id: string;
+  name: string;
+  status: BatchStatus;
+  total_scripts: number;
+  ready_scripts: number;
+  exception_scripts: number;
+  submitted_at: string | null;
+  completed_at: string | null;
+  created_at: string;
+}
+
+export interface BatchScript {
+  id: string;
+  submission_id: string;
+  student_name: string | null;
+  student_roll: string | null;
+  page_count: number;
+  missing_pages: number[];
+  sort_order: number;
+  status: ScriptStatus;
+  assigned_teacher_id: string | null;
+  error_message: string | null;
+  original_filename: string | null;
+}
+
+export interface BatchException {
+  id: string;
+  batch_id: string;
+  script_id: string | null;
+  stage: string;
+  code: string;
+  message: string;
+  severity: string;
+  status: ExceptionStatus;
+  resolution_note: string | null;
+  created_at: string;
+}
+
+export interface BatchDetail extends Batch {
+  scripts: BatchScript[];
+  exceptions: BatchException[];
+}
+
+export interface BatchProgress {
+  batch_id: string;
+  status: BatchStatus;
+  total_scripts: number;
+  by_status: Record<string, number>;
+  open_exceptions: number;
+  updated_at: string;
+}
+
+/** One entry of the multipart `manifest` field accepted by `POST /batches/{id}/scripts`. */
+export interface BatchManifestEntry {
+  filename: string;
+  student_name?: string;
+  student_roll?: string;
+  page_count?: number;
+  missing_pages?: number[];
+}
+
+export interface BatchScriptUpdate {
+  student_name?: string | null;
+  student_roll?: string | null;
+  page_count?: number;
+  missing_pages?: number[];
+  sort_order?: number;
+  assigned_teacher_id?: string | null;
+}
+
+// --------------------------------------------------------------------------- //
+// Teacher review queue
+// --------------------------------------------------------------------------- //
+export interface ReviewQueueItem {
+  script_id: string | null;
+  submission_id: string;
+  exam_id: string;
+  exam_title: string;
+  student_name: string | null;
+  student_roll: string | null;
+  status: string;
+  page_count: number;
+  answer_count: number;
+  reviewed_count: number;
+  flagged_count: number;
+}
+
+export interface ReviewSubmitResult {
+  submission_id: string;
+  script_id: string | null;
+  status: string;
+  teacher_total: number;
+  answer_count: number;
+}
+
+// --------------------------------------------------------------------------- //
+// Publication & student results
+// --------------------------------------------------------------------------- //
+export interface PublicationReadiness {
+  exam_id: string;
+  total_scripts: number;
+  review_complete: number;
+  unresolved_exceptions: number;
+  unreviewed_answers: number;
+  ready: boolean;
+  reasons: string[];
+}
+
+export interface Publication {
+  id: string | null;
+  exam_id: string;
+  status: PublicationStatus;
+  version: number;
+  published_at: string | null;
+  reopened_at: string | null;
+  reopen_reason: string | null;
+  readiness: PublicationReadiness;
+}
+
+export interface StudentResult {
+  exam_id: string;
+  exam_title: string;
+  student_roll: string | null;
+  total_marks: number;
+  max_marks: number;
+  percentage: number | null;
+  published_at: string | null;
+}
+
+export interface Revaluation {
+  id: string;
+  exam_id: string;
+  status: string;
+  reason: string;
+  created_at: string;
 }
 
 export interface ExamStats {

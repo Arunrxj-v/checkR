@@ -9,7 +9,23 @@ decision on the record.
 
 The AI proposes. The examiner decides. Every decision is auditable.
 
-![Evaluation workspace](docs/screenshots/evaluation-workspace.png)
+> **2026-12 status — university-hosted build.** The prototype has been extended
+> with institution/exam scoping, the target staff roles, locked rubric versions,
+> upload batches with per-script exceptions, assignment-scoped teacher review,
+> separate audited publication, student-only published results, provider usage
+> ledgers, budgets and kill switches. Production is designed for frontier model
+> APIs paid for by the university; Ollama remains the development/offline
+> provider. See:
+>
+> - `docs/target-architecture.md` — ADR and state machine
+> - `docs/api-contracts.md` — API surface
+> - `docs/implementation-report.md` — what was built, verified and deferred
+> - `docs/deployment-runbook.md`, `docs/cost-control-runbook.md`,
+>   `docs/security-privacy.md` — operations
+>
+> The screenshots below predate the batch/publication screens but the
+> marking-desk visual language is unchanged.
+
 
 ---
 
@@ -25,11 +41,10 @@ The AI proposes. The examiner decides. Every decision is auditable.
 - [Repository layout](#repository-layout)
 - [Quick start (Docker)](#quick-start-docker)
 - [Local development (no Docker)](#local-development-no-docker)
-- [Demo account & seed data](#demo-account--seed-data)
+- [Accounts](#accounts)
 - [Configuration](#configuration)
 - [Authentication & access](#authentication--access)
 - [AI providers](#ai-providers)
-- [Mock mode](#mock-mode)
 - [API reference](#api-reference)
 - [Frontend](#frontend)
 - [Tests & linting](#tests--linting)
@@ -41,8 +56,8 @@ The AI proposes. The examiner decides. Every decision is auditable.
 
 | Area | Capability |
 | --- | --- |
-| **Authentication** | Email/password, bcrypt hashing, JWT access + refresh tokens, role-based access (`admin`, `teacher`, `evaluator`, `student`), ownership-scoped resources |
-| **Examinations** | Create exams, define questions with type, max marks, expected answer, keywords, and an ordered **marking scheme** of criteria |
+| **Authentication** | Email/password, bcrypt hashing, JWT access + refresh tokens, institution memberships, role-based access (`platform_operator`, `institution_admin`, `exam_cell`, `uploader`, `teacher`, `chief_examiner`, `auditor`, `student`, plus legacy roles), exam/assignment scoping |
+| **Examinations** | Create exams, define questions with type, max marks, expected answer, keywords, and an ordered **marking scheme** of criteria; extract a reviewable draft rubric from uploaded official papers |
 | **Uploads** | Multi-page PDF, JPG and PNG; page-count and size limits enforced at the API boundary |
 | **Imaging** | Non-destructive preprocessing: deskew, contrast/normalisation, thumbnails. Originals are never overwritten |
 | **OCR / transcription** | Handwriting transcription through a provider abstraction, with confidence and per-region bounding boxes |
@@ -69,28 +84,16 @@ The AI proposes. The examiner decides. Every decision is auditable.
 4. **No secrets in code.** Configuration comes from the environment; the app warns at
    startup when a secret is weak or a provider is misconfigured.
 5. **No fake features.** Every button, chip and panel in the UI is wired to a real
-   endpoint and real state, including the explicit "Mock AI" provenance surfaced
-   throughout the interface.
+   endpoint and real state. Mock AI is a test-only provider, never a user-facing
+   mode.
 
 ---
 
 ## Screens
 
-| Dashboard | Evaluation queue |
-| --- | --- |
-| ![Dashboard](docs/screenshots/dashboard.png) | ![Evaluation queue](docs/screenshots/evaluation-queue.png) |
-
-| Exam & marking scheme | Results |
-| --- | --- |
-| ![Exam detail](docs/screenshots/exam-detail.png) | ![Exam results](docs/screenshots/exam-results.png) |
-
-| Sign in | Settings & audit trail |
-| --- | --- |
-| ![Login](docs/screenshots/login.png) | ![Settings](docs/screenshots/settings.png) |
-
-| Evaluation workspace — question-bound manuscript viewer |
-| --- |
-| ![Evaluation workspace](docs/screenshots/evaluation-workspace.png) |
+Screenshots are intentionally omitted from this clean build: the old images
+showed the retired demo account and mock evaluation data. Run the app and sign in
+with a provisioned role account to inspect the current screens.
 
 The interface follows the **Academic Precision** design system shipped in
 `design files/`: a restrained navy/gold academic palette, tabular-figure marks
@@ -236,7 +239,7 @@ checkR/
 │   │   ├── ai/            provider abstraction, mock/gemini/openai/anthropic/local, validation
 │   │   ├── api/           routers, dependencies, rate limits
 │   │   ├── core/          config, logging, security
-│   │   ├── db/            base, session, enums, seed
+│   │   ├── db/            base, session, enums
 │   │   ├── imaging/       PDF rasterisation and page preprocessing
 │   │   ├── models/        SQLAlchemy models
 │   │   ├── prompts/       versioned prompt modules (OCR + per-answer-type evaluation)
@@ -257,7 +260,6 @@ checkR/
 │   │   └── pages/         one module per screen
 │   └── Dockerfile
 ├── design files/          visual source of truth
-├── docs/screenshots/
 ├── docker-compose.yml
 └── .env.example
 ```
@@ -273,17 +275,16 @@ cp .env.example .env          # then edit the ports/secret if needed
 docker compose up --build
 ```
 
-Then open **http://localhost:5173** and sign in with the demo account below.
+Then open **http://localhost:5173** and sign in with an account provisioned by your administrator (see [Accounts](#accounts)).
 
 The stack runs these services:
 
 | Service | Host port (default) | Notes |
 | --- | --- | --- |
 | `frontend` | `5173` (`FRONTEND_HOST_PORT`) | Vite dev server; proxies `/api` to the backend |
-| `backend` | `8000` (`BACKEND_HOST_PORT`) | Serves the API after schema and seed complete |
+| `backend` | `8000` (`BACKEND_HOST_PORT`) | Serves the API after schema migration |
 | `worker` | — | Background processing |
 | `migrate` | — | One-shot `alembic upgrade head` |
-| `seed` | — | One-shot idempotent demo account/data seed |
 | `postgres` | `5432` (`POSTGRES_HOST_PORT`) | Primary datastore **and** job queue |
 | `redis` | `6379` (`REDIS_HOST_PORT`) | Optional wake-up signal only |
 
@@ -317,7 +318,7 @@ export DATABASE_URL="postgresql+asyncpg://checkr:checkr@localhost:5432/checkr"
 export DATABASE_URL_SYNC="postgresql+psycopg://checkr:checkr@localhost:5432/checkr"
 
 alembic upgrade head
-python -m app.db.seed                      # create the demo account + sample data
+python scripts/bootstrap_accounts.py       # provision the five local role accounts
 
 # BACKEND_HOST_PORT is the single source of truth for the backend port. The
 # frontend dev server reads the same value from .env, so the two stay in step.
@@ -387,48 +388,35 @@ To confirm the backend itself is healthy:
 curl -s http://127.0.0.1:8000/api/health
 curl -s -X POST http://127.0.0.1:8000/api/auth/login \
   -H 'content-type: application/json' \
-  -d '{"email":"teacher@checkr.edu","password":"CheckR!2026"}'
+  -d '{"email":"you@institution.edu","password":"<your-password>"}'
 ```
 
 ---
 
-## Demo account & seed data
+## Accounts
 
-On start, CheckR ensures the demo data exists:
-
-- a teacher — **`teacher@checkr.edu` / `CheckR!2026`**
-- the exam **Computer Networks — Internal Examination (CS312, 45 marks)** with
-  5 questions and full marking schemes
-- one generated answer-sheet booklet for *Marcus Vance (2026-CN-014)*, drawn as a
-  three-page PDF and pushed through the whole pipeline, so the evaluation queue,
-  workspace and results are populated immediately
-
-In mock mode the seeded script is read back as a coherent manuscript (the
-transcript matches what is visibly written on the page, and the regions it reports
-match where those lines were drawn) and evaluated, leaving some answers flagged for
-manual review so the review workflow is demonstrable. The seeded script also
-exercises the page mapping: Q1 is on page 1, **Q2 continues across pages 1–2**, and
-Q3–Q5 are on pages 2–3.
-
-Seeding is idempotent — the demo **account** is guaranteed and the demo exam and
-sample submission are created once, then left alone. Docker Compose runs it as a
-one-shot `seed` service after `migrate`, and for non-Docker runs the backend does
-it on startup (`SEED_ON_STARTUP`, never in production). It can also be run on
-demand; this is the only supported way the demo credentials are created — there
-is no manual `INSERT` anywhere:
+There is **no demo account and no startup seed**. Accounts are provisioned by an
+administrator or by the local bootstrap command:
 
 ```bash
-docker compose exec backend python -m app.db.seed    # ensure demo account + data
-docker compose down -v && docker compose up --build  # rebuild from empty
+cd backend
+python scripts/bootstrap_accounts.py
 ```
 
-The seeded credentials are a **development affordance, not a shipped password**.
-The sign-in screen never hard-codes them: it asks the server
-(`GET /api/auth/environment`) which account may be advertised, and the server
-answers `null` in production no matter what the environment says
-(`EXPOSE_DEMO_CREDENTIALS` is ignored when `ENVIRONMENT=production`, and a startup
-warning records that it was ignored). In production the panel is absent from the
-DOM entirely, and the seeded account is not created at all.
+The bootstrap creates one active account per role (institution admin, exam cell,
+uploader, teacher, student). Its passwords are read from the gitignored
+`backend/.env.test-accounts` file (keys such as
+`CHECKR_ADMIN_PASSWORD`), never from source code or the README. The command is
+idempotent and updates existing accounts by email.
+
+To remove old demo/mock examination data explicitly:
+
+```bash
+python scripts/reset_demo_data.py --yes
+```
+
+The reset refuses to run in production, requires `--yes`, prints before/after
+table counts, preserves migrations, and is safe to run twice.
 
 ---
 
@@ -456,9 +444,7 @@ list. Highlights:
 | `STORAGE_PROVIDER` | `local` | `local` \| `s3` |
 | `MAX_UPLOAD_MB` / `MAX_SUBMISSION_PAGES` | `40` / `80` | Upload guardrails |
 | `WORKER_POLL_INTERVAL_SECONDS` / `WORKER_MAX_ATTEMPTS` | `2` / `3` | Queue behaviour |
-| `SEED_ON_STARTUP` | `true` | Seed demo data on first boot |
 | `SELF_REGISTRATION_ENABLED` | `false` | Allow sign-up from the sign-in screen (see below) |
-| `EXPOSE_DEMO_CREDENTIALS` | *(unset)* | Show the demo hint; development only, ignored in production |
 
 `.env` is gitignored; only `.env.example` is committed.
 
@@ -470,14 +456,14 @@ CheckR is deployed as **institution-controlled infrastructure**, so the default 
 that nobody can create an account from the sign-in screen:
 
 - **Account provisioning is administrative.** `SELF_REGISTRATION_ENABLED` defaults
-  to `false`; the seed script (or an operator) creates accounts out of band.
+  to `false`; the bootstrap script (or an operator) creates accounts out of band.
   `POST /api/auth/register` returns **403** while it is closed — the link is hidden
   in the UI *and* refused by the server. Set the flag to `true` only if open sign-up
   is a deliberate decision for a deployment.
 - **The server decides what the screen may show.** `GET /api/auth/environment`
-  (public, no token) returns `{ environment, self_registration_enabled,
-  demo_credentials }`. The SPA renders the registration link and the development
-  demo hint from that payload, and fails closed while it loads or if it errors.
+  (public, no token) returns `{ environment, self_registration_enabled }`. The SPA
+  renders the registration link from that payload, and fails closed while it loads
+  or if it errors.
 - **Sign-in failures never enumerate accounts.** An unknown address and a wrong
   password both return `401 Invalid email or password.`, surfaced as an inline
   alert next to the form rather than a transient toast.
@@ -501,7 +487,7 @@ same typed result, so the rest of the system is provider-agnostic.
 
 | Provider | Notes |
 | --- | --- |
-| `mock` | **Default.** No network, no cost, deterministic. See below. |
+| `mock` | **Test suite only.** No network, no cost, deterministic; refused outside `ENVIRONMENT=test`. |
 | `gemini` | Google Gemini vision models |
 | `openai` | OpenAI chat/vision models |
 | `anthropic` | Claude models |
@@ -524,9 +510,9 @@ AI_MODEL=<served-model-name>
 
 ---
 
-## Local inference with Ollama (Qwen3-VL + Qwen2.5)
+## Local/offline inference with Ollama (development, tests, demos)
 
-CheckR runs on **local Ollama inference** (`AI_PROVIDER=ollama`, the default) using a specialized dual-model architecture designed to fit comfortably within the 8 GB unified memory of an Apple Silicon M1:
+For development, tests and offline demos, CheckR can run on **local Ollama inference** (`AI_PROVIDER=ollama`) using a dual-model architecture designed to fit in the 8 GB unified memory of an Apple Silicon M1. Production pilots use the university's frontier APIs; see the deployment runbook:
 
 1. **OCR / Vision Model (`qwen3-vl:2b-instruct-q4_K_M`)**: Reads scanned handwritten student answer sheets, detects question numbers and bounding regions, transcribes handwriting faithfully without guessing or completing text, and flags illegible segments.
 2. **Answer Evaluation Model (`qwen2.5:1.5b`)**: Compares extracted answers against the exam's marking scheme and individual criteria, produces suggested partial marks, quotes verbatim evidence from the student's text, lists missing elements, explains reasoning, and flags ambiguous answers for human review.
@@ -607,19 +593,12 @@ cd frontend && npm run dev
 
 ---
 
-## Mock mode (tests only)
+## Test-only mock provider
 
 `AI_PROVIDER=mock` is available to the unit-test suite only (`ENVIRONMENT=test`);
 selecting it in any other environment raises a configuration error and no
-submission ever falls back to fabricated results:
-
-- No network calls and no API key required.
-- Output is derived from a **stable hash of its inputs**, so the same page or answer
-  always produces the same result — tests can assert exact outcomes.
-- Every result is tagged `is_mock=True`, and the UI distinguishes mock from real AI
-  in three places: the header chip, the Settings screen, and the per-answer
-  *Evaluation Provenance* panel, which also warns that the score is for
-  demonstration only.
+submission ever falls back to fabricated results. It is not a user-facing mode and
+has no UI badge.
 
 ---
 
@@ -635,11 +614,22 @@ All routes are under `/api`. Authentication is a bearer JWT.
 | `GET` | `/settings` | Effective runtime configuration (secrets redacted) |
 | `GET` | `/audit-logs` | Immutable audit trail |
 
+**Rubric extraction**
+
+| Method | Path | Description |
+| --- | --- | --- |
+| `POST` | `/exams/{id}/extractions` | Start extraction from the official question paper/answer key |
+| `GET` | `/exams/{id}/extractions` | Extraction history |
+| `GET` | `/exams/{id}/extractions/{extraction_id}` | Status, draft, warnings and validation |
+| `PATCH` | `/exams/{id}/extractions/{extraction_id}` | Edit the staged draft |
+| `POST` | `/exams/{id}/extractions/{extraction_id}/apply` | Apply the draft and leave the rubric unlocked |
+| `POST` | `/exams/{id}/extractions/{extraction_id}/discard` | Discard the draft |
+
 **Auth**
 
 | Method | Path | Description |
 | --- | --- | --- |
-| `GET` | `/auth/environment` | Public sign-in policy: registration + demo hint (never credentials in production) |
+| `GET` | `/auth/environment` | Public sign-in policy: registration availability only |
 | `POST` | `/auth/register` | Create an account — **403** unless `SELF_REGISTRATION_ENABLED` |
 | `POST` | `/auth/login` | Obtain access + refresh tokens |
 | `POST` | `/auth/refresh` | Exchange a refresh token |
@@ -731,11 +721,10 @@ serves them from a short-lived object URL. `npm run build` is TypeScript-strict
 (`tsc -b && vite build`) and passes cleanly.
 
 **Sign-in.** Two panels on desktop, one centred column below `lg`. The screen asks
-`GET /api/auth/environment` what to render, so the registration link and the
-development demo hint are policy from the server, not constants in the bundle —
-there is no password anywhere in `frontend/src`. The decision logic lives in
-`src/lib/authOptions.ts` (unit-tested) and fails closed: nothing extra is shown
-until the server has answered.
+`GET /api/auth/environment` what to render, so the registration link is policy
+from the server, not a constant in the bundle — there is no password anywhere in
+`frontend/src`. The decision logic lives in `src/lib/authOptions.ts` (unit-tested)
+and fails closed until the server has answered.
 
 ---
 
@@ -743,11 +732,11 @@ until the server has answered.
 
 ```bash
 cd backend
-.venv/bin/python -m pytest -q          # 208 tests (real-model tests skip if Ollama is absent)
+.venv/bin/python -m pytest -q          # 224 passed, 2 skipped (real-model tests are opt-in)
 .venv/bin/ruff check app tests         # lint (also run in CI)
 
 cd ../frontend
-npm test                               # 41 tests — vitest
+npm test                               # 61 tests — vitest
 ```
 
 `backend/tests/test_ollama_integration.py` runs the *real* dual-model pipeline
@@ -762,17 +751,11 @@ on override), finalisation rules and result aggregation. Tests run against SQLit
 `aiosqlite`, so no database service is required. The frontend tests model the
 workspace's viewer (question selection, multi-page answers, `N`/`P`, manual page
 navigation, uncertain mappings, returning to a question) and the sign-in policy
-(registration hidden when closed, demo credentials only from a non-production
-payload, fail-closed while the environment loads).
+(registration hidden when closed, registration policy, fail-closed while the environment loads).
 
-Two security properties are pinned by tests rather than convention:
-`backend/tests/test_auth_environment.py` asserts that demo credentials are never
-returned in production — even with `EXPOSE_DEMO_CREDENTIALS=true` — and that
-registration is refused while it is disabled. The browser suite
-(`/tmp/checkr_verify/login_check.mjs` during development) additionally drives the
-real login screen in both a development and a production-shaped stack: loading
-state, invalid and valid sign-in, sign-out, protected-route redirect, the absence
-of shipped credentials, and the mobile/tablet/desktop layouts.
+Registration policy is pinned by tests rather than convention:
+`backend/tests/test_auth_environment.py` asserts that registration is refused while
+disabled and that the public environment payload contains no demo credentials.
 
 ---
 
@@ -782,8 +765,7 @@ of shipped credentials, and the mobile/tablet/desktop layouts.
   default. Generate one with
   `python -c "import secrets; print(secrets.token_urlsafe(48))"`.
 - **Set `ENVIRONMENT=production`** — this disables the interactive API docs
-  (`/docs`) and demo seeding, and enables the production configuration checks that
-  run at startup.
+  (`/docs`) and enables the production configuration checks that run at startup.
 - **Use S3-compatible storage** for answer-sheet artefacts:
   `STORAGE_PROVIDER=s3` plus `S3_BUCKET`, `S3_REGION` and credentials. The storage
   interface is already provider-independent, so no application code changes.
@@ -794,9 +776,7 @@ of shipped credentials, and the mobile/tablet/desktop layouts.
   server, because `docker-compose.yml` is a development stack.
 - **Rate limits** are applied to authentication, upload and evaluation endpoints.
 - **Accounts are provisioned, not self-served.** Keep `SELF_REGISTRATION_ENABLED`
-  at its default (`false`) and create operator accounts from the host (the seed
-  script, a management command, or your institution's directory sync). The demo
-  hint disappears on its own in production; `EXPOSE_DEMO_CREDENTIALS` is ignored
-  and reported as a warning if it was left on.
+  at its default (`false`) and create operator accounts from the host (the
+  bootstrap script, a management command, or your institution's directory sync).
 - **Secrets**: nothing secret is committed; `.env` is gitignored and only
   `.env.example` ships.

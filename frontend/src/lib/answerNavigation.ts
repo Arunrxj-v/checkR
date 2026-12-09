@@ -83,6 +83,30 @@ export function stepViewerPage(input: {
   return pageNumbers[index + direction] ?? pageNumbers[index];
 }
 
+/**
+ * Index of the next answer to open after a successful review action.
+ *
+ * When a filtered roster is supplied and contains the current answer, the next
+ * visible item wins (so "Review needed only" advances through that list).
+ * Otherwise the full answer order is used. Returns null at the end or when the
+ * current answer is unknown.
+ */
+export function nextAnswerIndex(input: {
+  answers: Array<{ id: string }>;
+  currentId: string;
+  roster?: Array<{ id: string }> | null;
+}): number | null {
+  const { answers, currentId } = input;
+  const filtered = input.roster ?? null;
+  const list = filtered?.some((item) => item.id === currentId) ? filtered : answers;
+  const current = list.findIndex((item) => item.id === currentId);
+  if (current < 0) return null;
+  const next = list[current + 1];
+  if (!next) return null;
+  const index = answers.findIndex((item) => item.id === next.id);
+  return index >= 0 ? index : null;
+}
+
 /** Position of the current page inside a set of navigable pages. */
 export function viewerPagePosition(input: {
   pageNumbers: number[];

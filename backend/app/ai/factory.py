@@ -18,7 +18,7 @@ from app.core.logging import get_logger
 logger = get_logger(__name__)
 
 
-def build_provider(name: str | None = None) -> AIProvider:
+def build_provider(name: str | None = None, model: str | None = None) -> AIProvider:
     """Instantiate the configured AI provider.
 
     Imported lazily so an unused provider never pulls in its HTTP client.
@@ -28,7 +28,7 @@ def build_provider(name: str | None = None) -> AIProvider:
     if provider == "ollama":
         from app.ai.ollama import OllamaProvider
 
-        return OllamaProvider()
+        return OllamaProvider(model=model) if model else OllamaProvider()
 
     if provider == "mock":
         # The deterministic mock exists for the test suite only. Real
@@ -49,22 +49,22 @@ def build_provider(name: str | None = None) -> AIProvider:
     if provider == "gemini":
         from app.ai.gemini import GeminiProvider
 
-        return GeminiProvider()
+        return GeminiProvider(model=model)
 
     if provider == "openai":
         from app.ai.openai import OpenAIProvider
 
-        return OpenAIProvider()
+        return OpenAIProvider(model=model)
 
     if provider == "anthropic":
         from app.ai.anthropic import AnthropicProvider
 
-        return AnthropicProvider()
+        return AnthropicProvider(model=model)
 
     if provider == "local":
         from app.ai.local import LocalVisionProvider
 
-        return LocalVisionProvider()
+        return LocalVisionProvider(model=model) if model else LocalVisionProvider()
 
     # Never fall back to mock: fabricated results are worse than a clear error.
     raise AIProviderError(
@@ -82,6 +82,7 @@ def get_provider() -> AIProvider:
 
 
 async def shutdown_provider() -> None:
+    shutdown_stage_providers()
     try:
         provider = get_provider()
     except Exception:  # pragma: no cover - defensive
@@ -90,3 +91,45 @@ async def shutdown_provider() -> None:
         await provider.aclose()
     finally:
         get_provider.cache_clear()
+
+
+_stage_cache: dict[tuple[str, str, str | None], AIProvider] = {}
+
+
+def get_stage_provider(stage: str) -> AIProvider:
+    """Provider for ``ocr`` or ``evaluation``, honouring stage overrides.
+
+    When no stage-specific provider/model is configured, the single configured
+    provider is returned. This keeps existing deployments and tests unchanged
+    while allowing separate frontier models per capability.
+    """
+    if stage == "ocr":
+        name = settings.ai_ocr_provider or settings.ai_provider
+        model = settings.ai_ocr_model or None
+        configured = bool(settings.ai_ocr_provider or settings.ai_ocr_model)
+    else:
+        name = settings.ai_evaluation_provider or settings.ai_provider
+        model = settings.ai_evaluation_model or None
+        configured = bool(settings.ai_evaluation_provider or settings.ai_evaluation_model)
+
+    if not configured:
+        return get_provider()
+
+    key = (stage, name, model)
+    provider = _stage_cache.get(key)
+    if provider is None:
+        if name == "ollama":
+            from app.ai.ollama import OllamaProvider
+
+            provider = OllamaProvider(
+                ocr_model=model if stage == "ocr" else None,
+                evaluation_model=model if stage == "evaluation" else None,
+            )
+        else:
+            provider = build_provider(name, model=model)
+        _stage_cache[key] = provider
+    return provider
+
+
+def shutdown_stage_providers() -> None:
+    _stage_cache.clear()

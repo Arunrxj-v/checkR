@@ -151,7 +151,7 @@ export function UploadModal({ open, onClose, examId, examTitle, onUploaded }: Up
         <div className="mt-space-md grid grid-cols-2 gap-space-md">
           <label className="flex flex-col gap-1  text-label-md text-on-surface-variant">
             Candidate name
-            <input className="field" value={name} onChange={(e) => setName(e.target.value)} placeholder="Marcus Vance" disabled={progress !== null} />
+            <input className="field" value={name} onChange={(e) => setName(e.target.value)} placeholder="Student name" disabled={progress !== null} />
           </label>
           <label className="flex flex-col gap-1  text-label-md text-on-surface-variant">
             Roll number

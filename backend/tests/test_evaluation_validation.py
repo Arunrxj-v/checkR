@@ -32,10 +32,12 @@ def test_valid_result_passes_through():
     assert validation.notes == []
 
 
-def test_awarded_marks_clamped_to_maximum():
-    # No criteria returned, so the total is clamped directly to the maximum.
+def test_awarded_marks_without_criteria_are_zeroed():
+    # A total with no criteria has no evidence, so it must not be awarded.
     validation = validate_evaluation(_result(awarded_marks=15.0, criteria=[]), max_marks=10.0)
-    assert validation.result.awarded_marks == 10.0
+    assert validation.result.awarded_marks == 0.0
+    assert validation.is_valid is False
+    assert any("no per-criterion breakdown" in note for note in validation.notes)
     assert validation.is_valid is False
     assert any("exceeded the maximum" in n for n in validation.notes)
 

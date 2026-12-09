@@ -1,4 +1,4 @@
-import { useMutation, useQuery, useQueryClient } from "@tanstack/react-query";
+import { useQuery } from "@tanstack/react-query";
 import { Link, useNavigate, useParams } from "react-router-dom";
 
 import { useCrumbs } from "@/components/layout/AppShell";
@@ -9,7 +9,6 @@ import { Icon } from "@/components/ui/Icon";
 import { ProgressBar, ScoreSpan } from "@/components/ui/ProgressBar";
 import { Skeleton, Spinner } from "@/components/ui/Spinner";
 import { StatusBadge } from "@/components/ui/StatusBadge";
-import { useToast } from "@/components/ui/Toaster";
 import { answerApi, examApi, resultApi, submissionApi } from "@/lib/api";
 import { formatConfidence, formatDateTime, formatPercent } from "@/lib/format";
 import { answerLabel, answerTone, confidenceTone, pageLabel, pageTone, submissionLabel, submissionTone, isAwaitingReview, isProcessing } from "@/lib/status";
@@ -20,8 +19,6 @@ import { errorText } from "./ExamsPage";
 export function SubmissionDetailPage() {
   const { submissionId = "" } = useParams();
   const navigate = useNavigate();
-  const queryClient = useQueryClient();
-  const { notify } = useToast();
 
   const submissionQuery = useQuery({
     queryKey: ["submission", submissionId],
@@ -60,35 +57,6 @@ export function SubmissionDetailPage() {
     ],
     [submission?.student_name],
   );
-
-  const processMutation = useMutation({
-    mutationFn: () => submissionApi.process(submissionId, true),
-    onSuccess: () => {
-      notify("Re-evaluation queued", { tone: "verified", detail: "The worker will refresh every answer." });
-      void queryClient.invalidateQueries({ queryKey: ["submission", submissionId] });
-    },
-    onError: (err) => notify("Could not queue re-evaluation", { tone: "critical", detail: errorText(err) }),
-  });
-
-  const finalizeMutation = useMutation({
-    mutationFn: () => resultApi.finalize(submissionId),
-    onSuccess: (result) => {
-      notify("Result finalised", { tone: "verified", detail: `${result.final_total_marks.toFixed(1)} / ${result.max_total_marks.toFixed(0)} recorded.` });
-      void queryClient.invalidateQueries({ queryKey: ["submission", submissionId] });
-      void queryClient.invalidateQueries({ queryKey: ["result", submissionId] });
-    },
-    onError: (err) => notify("Cannot finalise yet", { tone: "review", detail: errorText(err) }),
-  });
-
-  const reopenMutation = useMutation({
-    mutationFn: () => resultApi.reopen(submissionId),
-    onSuccess: () => {
-      notify("Result reopened", { tone: "neutral", detail: "You can now adjust individual answers." });
-      void queryClient.invalidateQueries({ queryKey: ["submission", submissionId] });
-      void queryClient.invalidateQueries({ queryKey: ["result", submissionId] });
-    },
-    onError: (err) => notify("Could not reopen", { tone: "critical", detail: errorText(err) }),
-  });
 
   if (submissionQuery.isLoading) {
     return (
@@ -146,31 +114,10 @@ export function SubmissionDetailPage() {
           </p>
         </div>
         <div className="flex shrink-0 flex-wrap items-center gap-space-sm">
-          <button type="button" className="btn-secondary px-space-md py-1.5  text-label-md" onClick={() => processMutation.mutate()} disabled={processMutation.isPending || processing}>
-            {processMutation.isPending ? <Spinner className="h-3.5 w-3.5" /> : <Icon name="refresh" className="text-[16px]" />}
-            Re-evaluate
-          </button>
           {canReview ? (
-            <>
-              {submission.status === "completed" ? (
-                <button type="button" className="btn-secondary px-space-md py-1.5  text-label-md" onClick={() => reopenMutation.mutate()} disabled={reopenMutation.isPending}>
-                  <Icon name="lock_open" className="text-[16px]" /> Reopen
-                </button>
-              ) : (
-                <button
-                  type="button"
-                  className="btn-secondary px-space-md py-1.5  text-label-md"
-                  onClick={() => finalizeMutation.mutate()}
-                  disabled={finalizeMutation.isPending || reviewedCount < answers.length}
-                >
-                  {finalizeMutation.isPending ? <Spinner className="h-3.5 w-3.5" /> : <Icon name="task_alt" className="text-[16px]" />}
-                  Finalise ({reviewedCount}/{answers.length})
-                </button>
-              )}
-              <button type="button" className="btn-primary px-space-md py-1.5  text-label-md" onClick={() => navigate(`/submissions/${submission.id}/evaluate`)}>
-                <Icon name="edit_note" className="text-[16px]" /> Open workspace
-              </button>
-            </>
+            <button type="button" className="btn-primary px-space-md py-1.5  text-label-md" onClick={() => navigate(`/submissions/${submission.id}/evaluate`)}>
+              <Icon name="edit_note" className="text-[16px]" /> Open workspace
+            </button>
           ) : null}
         </div>
       </div>

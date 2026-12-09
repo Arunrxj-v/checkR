@@ -79,6 +79,9 @@ def default_result(context) -> AnswerEvaluationResult:
                 awarded_marks=float(c["max_marks"]),
                 satisfied=True,
                 comment="Clearly addressed.",
+                evidence=[context.transcription.splitlines()[0]]
+                if context.transcription
+                else [],
             )
             for c in context.criteria
         ],
@@ -188,6 +191,7 @@ def make_result(
                 awarded_marks=float(value),
                 satisfied=value > 0,
                 comment=None,
+                evidence=["TCP is connection oriented"] if value > 0 else [],
             )
             for name, value in zip(Q1_CRITERIA, values, strict=False)
         ]
@@ -334,7 +338,8 @@ async def test_marks_above_the_maximum_are_clamped_and_marked_invalid(client, db
 
     evaluation = await _reevaluate(db, answer, provider)
 
-    assert float(evaluation.awarded_marks) == Q1_MAX  # clamped, never over max
+    # A total with no criteria breakdown has no evidence and is zeroed.
+    assert float(evaluation.awarded_marks) == 0.0
     assert evaluation.status == EvaluationStatus.INVALID
     assert any("exceeded the maximum" in note for note in evaluation.validation_notes)
     # An invalid result must reach the teacher flagged, not silently accepted.
