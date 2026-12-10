@@ -1,6 +1,6 @@
 import { describe, expect, it } from "vitest";
 
-import { buildBatchManifest, parsePageList } from "./batches";
+import { batchSubmitBlockReason, buildBatchManifest, parsePageList, stageFiles } from "./batches";
 
 describe("parsePageList", () => {
   it("parses commas, spaces and ranges into sorted unique pages", () => {
@@ -100,5 +100,76 @@ describe("buildBatchManifest", () => {
       errors: ["Select at least one script file to upload."],
       valid: false,
     });
+  });
+});
+
+
+describe("stageFiles", () => {
+  it("accepts a snapshot and rejects names already staged", () => {
+    const result = stageFiles(
+      [{ name: "alice.pdf" }, { name: "bob.png" }, { name: "ALICE.pdf" }],
+      ["existing.pdf"],
+    );
+    expect(result.accepted.map((file) => file.name)).toEqual(["alice.pdf", "bob.png"]);
+    expect(result.errors).toEqual([
+      "ALICE.pdf is already staged. Remove it before selecting it again.",
+    ]);
+  });
+
+  it("rejects a file already staged from an earlier selection", () => {
+    const result = stageFiles([{ name: "alice.pdf" }], ["alice.pdf"]);
+    expect(result.accepted).toEqual([]);
+    expect(result.errors[0]).toMatch(/already staged/i);
+  });
+});
+
+describe("batchSubmitBlockReason", () => {
+  it("blocks pending uploads, staged files, empty batches and unmapped scripts", () => {
+    expect(
+      batchSubmitBlockReason({
+        totalScripts: 1,
+        scripts: [{ student_roll: "R1", page_count: 1 }],
+        uploadsPending: true,
+        stagedFiles: 0,
+      }),
+    ).toMatch(/upload/i);
+    expect(
+      batchSubmitBlockReason({
+        totalScripts: 1,
+        scripts: [{ student_roll: "R1", page_count: 1 }],
+        uploadsPending: false,
+        stagedFiles: 2,
+      }),
+    ).toMatch(/staged files/i);
+    expect(
+      batchSubmitBlockReason({
+        totalScripts: 0,
+        scripts: [],
+        uploadsPending: false,
+        stagedFiles: 0,
+      }),
+    ).toMatch(/at least one script/i);
+    expect(
+      batchSubmitBlockReason({
+        totalScripts: 2,
+        scripts: [
+          { student_roll: "R1", page_count: 1 },
+          { student_roll: "", page_count: 2 },
+        ],
+        uploadsPending: false,
+        stagedFiles: 0,
+      }),
+    ).toMatch(/1 script/i);
+  });
+
+  it("allows a fully mapped batch", () => {
+    expect(
+      batchSubmitBlockReason({
+        totalScripts: 1,
+        scripts: [{ student_roll: "R1", page_count: 3 }],
+        uploadsPending: false,
+        stagedFiles: 0,
+      }),
+    ).toBeNull();
   });
 });

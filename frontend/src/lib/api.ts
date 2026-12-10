@@ -31,9 +31,12 @@ import type {
   Revaluation,
   Review,
   ReviewQueueItem,
+  ApplyToNewExamResult,
+  BatchDeleteResult,
   ReviewSubmitResult,
   RubricDraft,
   RubricExtraction,
+  RubricReplacementPreflight,
   RubricVersion,
   StudentResult,
   Submission,
@@ -178,7 +181,13 @@ async function parseError(res: Response): Promise<ApiError> {
   let message = `Request failed (${res.status})`;
   try {
     const data = await res.json();
-    if (data && typeof data === "object" && "detail" in data) {
+    if (data && typeof data === "object" && "error" in data) {
+      const error = (data as { error: unknown }).error;
+      detail = error;
+      if (error && typeof error === "object" && "message" in error) {
+        message = String((error as { message: unknown }).message);
+      }
+    } else if (data && typeof data === "object" && "detail" in data) {
       detail = (data as { detail: unknown }).detail;
       if (typeof detail === "string") message = detail;
       else if (Array.isArray(detail) && detail.length) {
@@ -362,6 +371,16 @@ export const extractionApi = {
     apiRequest<RubricExtraction>(`/exams/${examId}/extractions/${extractionId}/discard`, {
       method: "POST",
     }),
+  preflight: (examId: string, signal?: AbortSignal) =>
+    apiRequest<RubricReplacementPreflight>(
+      `/exams/${examId}/rubric-replacement-preflight`,
+      { signal },
+    ),
+  applyToNewExam: (examId: string, extractionId: string) =>
+    apiRequest<ApplyToNewExamResult>(
+      `/exams/${examId}/extractions/${extractionId}/apply-to-new-exam`,
+      { method: "POST" },
+    ),
 };
 
 // --------------------------------------------------------------------------- //
@@ -514,6 +533,12 @@ export const batchApi = {
     apiRequest<BatchException>(`/batches/${batchId}/exceptions/${exceptionId}/resolve`, {
       method: "POST",
       body: { resolution_note: resolutionNote },
+    }),
+  /** Destructive test-batch deletion; exam_cell/admin only, typed confirmation. */
+  deleteTestBatch: (batchId: string, confirm: string, reason?: string) =>
+    apiRequest<BatchDeleteResult>(`/batches/${batchId}`, {
+      method: "DELETE",
+      body: { confirm, reason },
     }),
 };
 

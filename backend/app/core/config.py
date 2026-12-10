@@ -89,12 +89,30 @@ class Settings(BaseSettings):
     #: to release memory on an 8 GB machine, long enough to avoid reloads while
     #: a batch of pages is processed.
     ollama_keep_alive: str = "10m"
-    #: Context window requested for every inference call. 4096 keeps the KV
-    #: cache small enough for an 8 GB machine while fitting exam answers.
-    ollama_num_ctx: int = 4096
+    #: Context window requested for every inference call. 16384 fits a
+    #: multi-page OCR/evaluation request while keeping the KV cache bounded.
+    ollama_num_ctx: int = 16384
     #: Unload models at stage boundaries (OCR done / evaluation done) so only
     #: one of the two models is ever resident on an 8 GB machine.
     ollama_unload_after_stage: bool = True
+
+    # --- Rubric extraction (dedicated model) ---
+    #: Optional provider override. Empty means "use AI_PROVIDER". Extraction
+    #: must never silently reuse the weaker evaluation model.
+    rubric_extraction_provider: str = ""
+    #: Dedicated extraction model. Empty falls back to the evaluation model
+    #: only with a loud startup warning.
+    rubric_extraction_model: str = "qwen3:8b"
+    rubric_extraction_timeout: int = 900
+    rubric_extraction_num_ctx: int = 16384
+    rubric_extraction_num_predict: int = 8192
+    rubric_extraction_temperature: float = 0.0
+    #: Qwen3 and other thinking models must not spend the output budget on
+    #: hidden reasoning when we need strict JSON.
+    rubric_extraction_think: bool = False
+    #: Unload the extraction model immediately after the job.
+    rubric_extraction_keep_alive: str = "0"
+    rubric_extraction_prompt_version: str = "rubric_extraction_v2"
 
     # Capability switches. Both default on; disabling either makes the
     # pipeline report the disabled capability explicitly instead of guessing.
@@ -165,6 +183,16 @@ class Settings(BaseSettings):
         return self.ollama_evaluation_model or self.ollama_model
 
     @property
+    def rubric_extraction_provider_effective(self) -> str:
+        """Provider for extraction; empty means the application provider."""
+        return self.rubric_extraction_provider or self.ai_provider
+
+    @property
+    def rubric_extraction_model_effective(self) -> str:
+        """Extraction model; empty falls back to the evaluation model."""
+        return self.rubric_extraction_model or self.evaluation_model
+
+    @property
     def storage_root(self) -> Path:
         p = Path(self.storage_path)
         if not p.is_absolute():
@@ -209,6 +237,18 @@ class Settings(BaseSettings):
             out.append(
                 "AI_PROVIDER=ollama but neither OLLAMA_EVALUATION_MODEL nor "
                 "OLLAMA_MODEL is set."
+            )
+        if not self.rubric_extraction_model:
+            out.append(
+                "RUBRIC_EXTRACTION_MODEL is empty; rubric extraction will fall "
+                f"back to the evaluation model ({self.evaluation_model}). Set "
+                "RUBRIC_EXTRACTION_MODEL=qwen3:8b for criterion-level extraction."
+            )
+        if "1.5b" in (self.rubric_extraction_model_effective or "").lower():
+            out.append(
+                "RUBRIC_EXTRACTION_MODEL is a 1.5B model. Criterion-level rubric "
+                "extraction is unreliable at this size; configure "
+                "RUBRIC_EXTRACTION_MODEL=qwen3:8b."
             )
         if self.is_production and self.storage_provider == "s3" and not self.s3_bucket:
             out.append("STORAGE_PROVIDER=s3 but S3_BUCKET is empty.")

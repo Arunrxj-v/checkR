@@ -132,6 +132,24 @@ export function SettingsPage() {
                 fallbackDetail={settings.ai.evaluation_detail}
               />
               <Row
+                label="Rubric extraction"
+                value={
+                  <span className="flex flex-col items-end gap-0.5">
+                    <span className="font-mono">{settings.rubric_extraction.model}</span>
+                    <span className="text-[11px] text-on-surface-variant">
+                      {settings.rubric_extraction.provider} ·{" "}
+                      {settings.rubric_extraction.prompt_version}
+                    </span>
+                    <span className="font-mono text-[10px] text-outline">
+                      ctx {settings.rubric_extraction.num_ctx} · predict{" "}
+                      {settings.rubric_extraction.num_predict} · think{" "}
+                      {settings.rubric_extraction.think ? "on" : "off"} · keep_alive{" "}
+                      {settings.rubric_extraction.keep_alive}
+                    </span>
+                  </span>
+                }
+              />
+              <Row
                 label="Availability"
                 value={
                   <span className="flex flex-col gap-0.5">

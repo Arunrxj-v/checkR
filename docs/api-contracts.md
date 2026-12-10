@@ -54,7 +54,7 @@ version is the only path to edit it. Active batches block a new version.
 | POST | `/batches/{id}/scripts` | uploader | multipart `files` + JSON `manifest` |
 | PATCH | `/batches/{id}/scripts/{script_id}` | uploader | mapping/page metadata while draft |
 | DELETE | `/batches/{id}/scripts/{script_id}` | uploader | draft only |
-| POST | `/batches/{id}/submit` | uploader | 400 on missing roll, zero pages, duplicates, unlocked rubric |
+| POST | `/batches/{id}/submit` | uploader | structured 422 for empty/unmapped batches or invalid rubric |
 | GET | `/batches/{id}/progress` | assigned staff | polling progress |
 | POST | `/batches/{id}/scripts/{script_id}/retry` | uploader / exam_cell | only an exception script; idempotent refusal otherwise |
 | GET | `/batches/{id}/exceptions` | assigned staff | exception queue |
@@ -84,10 +84,43 @@ moves to `exception` and does not block siblings. The batch reaches
 | PATCH | `/exams/{id}/extractions/{extraction_id}` | exam_cell/admin | Edit staged draft only |
 | POST | `/exams/{id}/extractions/{extraction_id}/apply` | exam_cell/admin | Explicit apply; rubric stays draft/unlocked |
 | POST | `/exams/{id}/extractions/{extraction_id}/discard` | exam_cell/admin | Discard staged draft |
+| GET | `/exams/{id}/rubric-replacement-preflight` | exam_cell/admin | Read-only script/batch blockers and safe actions |
+| POST | `/exams/{id}/extractions/{extraction_id}/apply-to-new-exam` | exam_cell/admin | Clone draft into a clean draft exam with linked papers |
+| DELETE | `/batches/{batch_id}` | exam_cell/admin | Audited test-batch deletion; requires `confirm=DELETE` or the batch id |
 
 Drafts remain in `rubric_extractions` until applied. Source references, warnings and
 confidence are preserved. Choice rules are stored in `exams.selection_rules`.
-Teacher, uploader and student receive 403.
+Extraction rows record `provider`, `model`, `prompt_version` and
+`extraction_mode` (`single_pass|two_pass`); each source carries `source_match`
+(`exact|normalized|fuzzy|missing`) and `source_match_score`. Teacher, uploader
+and student receive 403.
+
+Apply runs the replacement preflight first. A 409 uses a structured
+top-level `error` object:
+
+- `rubric_replacement_has_scripts` — scripts exist but none have evaluations.
+- `rubric_replacement_has_evaluations` — at least one script has an AI
+  evaluation or teacher review.
+- `rubric_replacement_active_batch` — no script yet, but a batch is active.
+- `rubric_replacement_rubric_locked` — the rubric is locked; clone or create a new version.
+
+The payload includes `scripts_total`, `scripts_with_evaluations`,
+`scripts_with_teacher_reviews`, `active_batches` and `actions`. The allowed
+safe action is `apply_to_new_exam`; `delete_test_batch` is offered only when
+every script sits in a deletable, evaluation-free batch.
+
+`apply-to-new-exam` copies exam metadata and links the same question-paper and
+answer-key storage keys. It copies zero submissions, batches, pages, OCR rows,
+evaluations or reviews. The new exam is `draft` with `rubric_version=0` and an
+unlocked rubric. Audit: `exam.rubric.applied_to_new_exam`.
+
+Test-batch deletion refuses with structured 409 codes
+`batch_has_evaluations`, `batch_has_teacher_reviews`, `batch_has_publications`
+or `batch_has_active_jobs`. A successful delete writes `batch.deleted` with
+the actor, exam, batch, counts and reason. Dependent rows are deleted in
+FK-safe order; audit and provider-usage ledgers are retained. Storage objects
+are deleted after the database commit, best-effort; a cleanup failure is
+returned as `partial_failure` with the failed keys.
 
 ## Review and publication
 
@@ -123,3 +156,35 @@ supersedes the old row. Publication sums `teacher_score` only.
 `mock` is accepted only when `ENVIRONMENT=test`. `AI_PROVIDER_KILL_SWITCH`
 and per-exam `ai_enabled` are checked before every provider call. Budget caps
 are checked before the call; the ledger is written after a successful call.
+
+
+### Batch submit readiness
+
+`POST /batches/{batch_id}/submit` returns a structured 422 (top-level `error`)
+when the draft is not ready:
+
+- `batch_has_no_scripts` — no scripts have been uploaded.
+- `batch_has_unmapped_scripts` — one or more scripts lack a roll number or a
+  positive page count; `reasons` lists each problem.
+- `batch_rubric_invalid` — the rubric is no longer locked or the batch was
+  created under a different rubric version.
+
+The frontend disables Submit while an upload is pending, staged files have not
+been uploaded, the batch is empty, or any script is unmapped, and shows the
+reason next to the button.
+
+
+### Batch attention and exception details
+
+Batch responses include `display_status`, `needs_attention` and
+`open_exceptions`. `display_status` is `needs_attention` when an open exception
+exists or a batch otherwise at `ready_for_review` has fewer ready scripts than
+total scripts. The UI uses `display_status`; the raw lifecycle `status` remains
+unchanged.
+
+Batch exceptions include a `details` object. A context-window failure uses
+`code=context_length` and:
+
+```json
+{"requested_tokens": 4390, "context_size": 4096}
+```

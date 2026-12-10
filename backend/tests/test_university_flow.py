@@ -24,6 +24,7 @@ from app.models.institution import Institution, Membership
 from app.models.submission import Submission
 from app.models.usage import ProviderUsage
 from app.models.user import User
+from app.services import batch_service
 from app.storage import get_storage
 from tests.conftest import auth_header, create_exam_with_questions, png_bytes
 from tests.test_pipeline import _run_pipeline
@@ -595,5 +596,122 @@ async def test_batch_intake_validation(client, db):
     submit = await client.post(
         f"/api/batches/{batch_id}/submit", headers=team["uploader_headers"]
     )
-    assert submit.status_code == 400
-    assert "missing roll" in submit.json()["detail"].lower()
+    assert submit.status_code == 422
+    body = submit.json()["error"]
+    assert body["code"] == "batch_has_unmapped_scripts"
+    assert any("missing roll" in reason.lower() for reason in body["reasons"])
+
+
+async def test_context_exception_details_attention_and_retry(client, db):
+    team = await _team(client, db, suffix="ctx-attention")
+    exam = await _locked_exam(client, team["cell_headers"])
+    batch_id = await _batch_with_two_scripts(
+        client,
+        exam=exam,
+        uploader_headers=team["cell_headers"],
+        teacher_headers=team["teacher_headers"],
+    )
+    scripts = (
+        await db.execute(
+            select(BatchScript).where(BatchScript.batch_id == uuid.UUID(batch_id))
+        )
+    ).scalars().all()
+    assert len(scripts) == 2
+    target = scripts[0]
+    await batch_service.mark_script_exception(
+        db,
+        submission_id=target.submission_id,
+        stage="process_submission",
+        code="context_length",
+        message="request (4390 tokens) exceeds the available context size (4096 tokens)",
+        details={"requested_tokens": 4390, "context_size": 4096},
+    )
+    await db.commit()
+
+    detail = await client.get(
+        f"/api/batches/{batch_id}", headers=team["cell_headers"]
+    )
+    assert detail.status_code == 200, detail.text
+    body = detail.json()
+    assert body["needs_attention"] is True
+    assert body["display_status"] == "needs_attention"
+    assert body["open_exceptions"] == 1
+    assert body["ready_scripts"] < body["total_scripts"]
+
+    exceptions = await client.get(
+        f"/api/batches/{batch_id}/exceptions", headers=team["cell_headers"]
+    )
+    assert exceptions.status_code == 200, exceptions.text
+    context = next(
+        item for item in exceptions.json() if item["code"] == "context_length"
+    )
+    assert context["details"] == {"requested_tokens": 4390, "context_size": 4096}
+
+    retry = await client.post(
+        f"/api/batches/{batch_id}/scripts/{target.id}/retry",
+        headers=team["cell_headers"],
+    )
+    assert retry.status_code == 200, retry.text
+    retried = retry.json()
+    assert retried["open_exceptions"] == 0
+    assert all(item["status"] != "open" for item in retried["exceptions"])
+
+
+async def test_teacher_queue_excludes_exception_scripts(client, db):
+    team = await _team(client, db, suffix="queue-exception")
+    exam = await _locked_exam(client, team["cell_headers"])
+    await _assign(
+        client,
+        exam_id=exam["id"],
+        headers=team["cell_headers"],
+        user_id=team["teacher"].id,
+        role="teacher",
+    )
+    batch_id = await _batch_with_two_scripts(
+        client,
+        exam=exam,
+        uploader_headers=team["cell_headers"],
+        teacher_headers=team["teacher_headers"],
+    )
+    await _process_batch(db, batch_id)
+    scripts = (
+        await db.execute(
+            select(BatchScript).where(BatchScript.batch_id == uuid.UUID(batch_id))
+        )
+    ).scalars().all()
+    assert len(scripts) == 2
+    await batch_service.mark_script_exception(
+        db,
+        submission_id=scripts[0].submission_id,
+        stage="process_submission",
+        code="job_failed",
+        message="Synthetic processing failure.",
+    )
+    await db.commit()
+
+    queue = await client.get("/api/reviews/queue", headers=team["teacher_headers"])
+    assert queue.status_code == 200, queue.text
+    items = queue.json()
+    assert len(items) == 1
+    assert items[0]["status"] == "ready_for_review"
+    assert items[0]["submission_id"] != str(scripts[0].submission_id)
+
+
+async def test_empty_batch_submit_returns_structured_422(client, db):
+    team = await _team(client, db, suffix="empty-submit")
+    exam = await _locked_exam(client, team["cell_headers"])
+    batch = await client.post(
+        f"/api/exams/{exam['id']}/batches",
+        json={"name": "Empty batch"},
+        headers=team["cell_headers"],
+    )
+    assert batch.status_code == 201, batch.text
+    submit = await client.post(
+        f"/api/batches/{batch.json()['id']}/submit",
+        headers=team["cell_headers"],
+    )
+    assert submit.status_code == 422, submit.text
+    error = submit.json()["error"]
+    assert error["code"] == "batch_has_no_scripts"
+    assert error["scripts_total"] == 0
+    assert "at least one script" in error["message"].lower()

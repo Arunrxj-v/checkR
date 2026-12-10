@@ -204,6 +204,7 @@ const BATCH_LABELS: Record<string, string> = {
   review_complete: "Review complete",
   results_ready: "Results ready",
   published: "Published",
+  needs_attention: "Needs attention",
 };
 
 const SCRIPT_LABELS: Record<string, string> = {
@@ -224,6 +225,7 @@ export function batchTone(status: string): Tone {
     return "verified";
   }
   if (status === "exception") return "critical";
+  if (status === "needs_attention") return "review";
   if (status === "ready_for_review" || status === "teacher_review") return "review";
   if (status === "draft") return "neutral";
   return "info";

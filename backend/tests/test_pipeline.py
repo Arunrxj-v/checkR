@@ -8,12 +8,15 @@ from __future__ import annotations
 
 import uuid
 
+import pytest
 from sqlalchemy import select
 
-from app.db.enums import PageStatus, SubmissionStatus
+from app.ai.base import AIProviderError
+from app.db.enums import JobType, PageStatus, SubmissionStatus
 from app.models.answer import Answer, OCRResult
 from app.models.submission import Submission, SubmissionPage
 from app.services import processing_service
+from app.services.processing_service import ProcessingError
 from tests.conftest import (
     auth_header,
     create_exam_with_questions,
@@ -286,3 +289,61 @@ async def test_status_endpoint_reports_progress(client, db):
     assert body["answer_count"] == 2
     assert body["evaluated_count"] == 2
     assert body["stage_message"]
+
+
+async def test_context_length_error_is_fatal_with_structured_details(
+    client, db, monkeypatch
+):
+    class ContextLengthProvider:
+        name = "ollama"
+        model = "qwen2.5:1.5b"
+        ocr_model = "qwen3-vl:2b-instruct-q4_K_M"
+        is_mock = False
+
+        async def require_available(self):
+            return None
+
+        async def transcribe_page(
+            self,
+            image_bytes,
+            *,
+            page_number,
+            prompt_version="",
+            previous_context=None,
+        ):
+            raise AIProviderError(
+                "Ollama context window exceeded: the request needs 4390 tokens "
+                "but OLLAMA_NUM_CTX is 4096.",
+                retryable=False,
+                kind="context_length",
+                details={"requested_tokens": 4390, "context_size": 4096},
+            )
+
+    data = await register_and_login(client)
+    headers = auth_header(data["access_token"])
+    exam = await create_exam_with_questions(client, headers)
+    submission = await _upload(
+        client,
+        headers,
+        exam["id"],
+        files={"files": ("script.png", png_bytes(), "image/png")},
+    )
+    provider = ContextLengthProvider()
+    monkeypatch.setattr(processing_service, "get_provider", lambda: provider)
+
+    with pytest.raises(ProcessingError) as excinfo:
+        await processing_service.process_submission(
+            db,
+            FakeJob(
+                JobType.PROCESS_SUBMISSION,
+                submission_id=uuid.UUID(submission["id"]),
+                payload={"content_type": "image/png"},
+            ),
+        )
+
+    assert excinfo.value.kind == "context_length"
+    assert excinfo.value.retryable is False
+    assert excinfo.value.details == {
+        "requested_tokens": 4390,
+        "context_size": 4096,
+    }

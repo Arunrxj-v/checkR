@@ -724,11 +724,31 @@ class OllamaProvider:
             ) from exc
 
         error_text = resp.text.lower()
+        context_match = re.search(
+            r"request \((\d+)\s+tokens\) exceeds the available context size "
+            r"\((\d+)\s+tokens\)",
+            error_text,
+        )
+        if context_match:
+            requested, context_size = context_match.groups()
+            raise AIProviderError(
+                f"Ollama context window exceeded: the request needs {requested} "
+                f"tokens but OLLAMA_NUM_CTX is {context_size}. Raise "
+                "OLLAMA_NUM_CTX or split/reduce the page.",
+                retryable=False,
+                kind="context_length",
+                details={
+                    "requested_tokens": int(requested),
+                    "context_size": int(context_size),
+                },
+            )
         if "out of memory" in error_text or "not enough memory" in error_text:
             raise AIProviderError(
-                f"Ollama ran out of memory running {body.get('model')}. Close "
-                "other applications, or lower OLLAMA_NUM_CTX, then retry.",
-                retryable=True,
+                f"Ollama ran out of memory running {body.get('model')}. "
+                "Unload other models on the compute host (for example "
+                "`ollama stop <model>`), or lower RUBRIC_EXTRACTION_NUM_CTX. "
+                "The request was not retried.",
+                retryable=False,
                 kind="oom",
             )
 
@@ -796,6 +816,10 @@ class OllamaProvider:
         parse: Callable[[dict[str, Any]], T] | None = None,
         temperature: float = 0.1,
         timeout: int | None = None,
+        num_ctx: int | None = None,
+        num_predict: int | None = None,
+        think: bool | None = None,
+        keep_alive: str | int | None = None,
     ) -> Any:
         """Run one JSON-shaped inference request and return its parsed result.
 
@@ -810,17 +834,28 @@ class OllamaProvider:
         if images:
             messages[1]["images"] = [encode_b64(img) for img in images]
 
+        options: dict[str, Any] = {
+            "temperature": temperature,
+            "num_ctx": num_ctx or settings.ollama_num_ctx,
+        }
+        if num_predict is not None:
+            options["num_predict"] = num_predict
+        keep_alive_value: str | int = (
+            settings.ollama_keep_alive if keep_alive is None else keep_alive
+        )
+        if isinstance(keep_alive_value, str) and keep_alive_value.strip().isdigit():
+            # Ollama expects a number or duration; "0" means unload now.
+            keep_alive_value = int(keep_alive_value.strip())
         body: dict[str, Any] = {
             "model": target,
             "stream": False,
             "format": "json",  # structured output: the model must answer JSON
-            "keep_alive": settings.ollama_keep_alive,
-            "options": {
-                "temperature": temperature,
-                "num_ctx": settings.ollama_num_ctx,
-            },
+            "keep_alive": keep_alive_value,
+            "options": options,
             "messages": messages,
         }
+        if think is not None:
+            body["think"] = think
 
         attempts = max(1, self.max_retries + 1)
         last_error: AIProviderError | None = None
@@ -939,15 +974,58 @@ class OllamaProvider:
         user: str,
         images: list[bytes] | None = None,
     ) -> dict[str, Any]:
-        """Use the evaluation model for strict rubric extraction."""
+        """Strict rubric extraction with the dedicated extraction model.
+
+        The model is selected by the factory (``RUBRIC_EXTRACTION_MODEL``); the
+        extraction-specific options are passed explicitly so Qwen3 cannot spend
+        the whole output budget on hidden reasoning.
+        """
         return await self._chat(
             system,
             user,
             images or [],
             model=self.evaluation_model,
             role="evaluation",
-            temperature=0.0,
+            temperature=settings.rubric_extraction_temperature,
+            timeout=settings.rubric_extraction_timeout,
+            num_ctx=settings.rubric_extraction_num_ctx,
+            num_predict=settings.rubric_extraction_num_predict,
+            think=settings.rubric_extraction_think,
+            keep_alive=settings.rubric_extraction_keep_alive,
         )
+
+    async def prepare_extraction(self) -> list[str]:
+        """Free RAM before extraction by unloading every other resident model."""
+        return await self.unload_all_except(self.evaluation_model)
+
+    async def unload_all_except(self, keep: str | None = None) -> list[str]:
+        """Unload all resident models except ``keep``.
+
+        Used at the rubric-extraction boundary so the OCR/evaluation models do
+        not compete with the 8B extraction model for memory. Best-effort: an
+        unload failure is logged, never raised.
+        """
+        try:
+            resp = await self._client.get(
+                f"{self.base_url}/api/ps", timeout=PROBE_TIMEOUT
+            )
+            if resp.status_code >= 400:
+                return []
+            running = [str(m.get("name", "")) for m in resp.json().get("models", [])]
+        except (httpx.HTTPError, ValueError, AttributeError, TypeError):
+            return []
+        unloaded: list[str] = []
+        for model in running:
+            if not model:
+                continue
+            if keep and _model_installed([model], keep):
+                continue
+            if await self._ensure_unloaded(model):
+                unloaded.append(model)
+        self._dirty.clear()
+        if unloaded:
+            logger.info("Unloaded model(s) before extraction: %s", ", ".join(unloaded))
+        return unloaded
 
     async def evaluate_answer(
         self, context: EvaluationContext, *, prompt_version: str

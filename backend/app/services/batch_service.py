@@ -12,18 +12,20 @@ import datetime as dt
 import hashlib
 import uuid
 
-from sqlalchemy import func, select
+from sqlalchemy import delete, func, or_, select
 from sqlalchemy.ext.asyncio import AsyncSession
 
 from app.db.enums import (
     BatchStatus,
     ExceptionStatus,
+    JobStatus,
     JobType,
     RubricStatus,
     ScriptStatus,
     can_transition_batch,
     can_transition_script,
 )
+from app.models.answer import Answer, AnswerRegion, OCRResult
 from app.models.batch import (
     BatchJob,
     BatchScript,
@@ -31,9 +33,12 @@ from app.models.batch import (
     ExceptionRecord,
     ProcessingEvent,
 )
+from app.models.evaluation import Evaluation, EvaluationCriterion, TeacherReview
 from app.models.exam import Exam
-from app.models.governance import RubricVersion
-from app.models.submission import Submission
+from app.models.governance import PublishedResult, RubricVersion
+from app.models.job import ProcessingJob
+from app.models.review import TeacherSubmission
+from app.models.submission import Submission, SubmissionPage
 from app.models.user import User
 from app.services import audit_service, job_service
 
@@ -54,6 +59,26 @@ _REVIEWED = {
 
 class BatchError(Exception):
     pass
+
+
+class BatchDeletionBlocked(Exception):
+    """Structured refusal for a destructive batch deletion."""
+
+    def __init__(self, code: str, message: str, details: dict) -> None:
+        super().__init__(message)
+        self.code = code
+        self.message = message
+        self.details = details
+
+
+class BatchSubmitBlocked(Exception):
+    """Structured 422 refusal for an incomplete draft batch."""
+
+    def __init__(self, code: str, message: str, details: dict) -> None:
+        super().__init__(message)
+        self.code = code
+        self.message = message
+        self.details = details
 
 
 def _now() -> dt.datetime:
@@ -295,6 +320,260 @@ async def delete_script(db: AsyncSession, *, script: BatchScript, actor: User) -
         await db.flush()
 
 
+async def delete_batch(
+    db: AsyncSession, *, batch: ExamBatch, actor: User, reason: str | None
+) -> dict:
+    """Delete a disposable test batch and all of its dependent rows.
+
+    Refuses when any script has an evaluation, teacher review, publication or
+    active processing job. Storage objects are returned for best-effort
+    deletion only after the database transaction commits.
+    """
+    batch_name = batch.name
+    batch_exam_id = batch.exam_id
+    batch_institution_id = batch.institution_id
+    scripts = list(
+        (
+            await db.execute(select(BatchScript).where(BatchScript.batch_id == batch.id))
+        )
+        .scalars()
+        .all()
+    )
+    submission_ids = {script.submission_id for script in scripts}
+    submissions = list(
+        (
+            await db.execute(select(Submission).where(Submission.id.in_(submission_ids)))
+        )
+        .scalars()
+        .all()
+    ) if submission_ids else []
+    answers = list(
+        (
+            await db.execute(select(Answer).where(Answer.submission_id.in_(submission_ids)))
+        )
+        .scalars()
+        .all()
+    ) if submission_ids else []
+    answer_ids = {answer.id for answer in answers}
+    pages = list(
+        (
+            await db.execute(
+                select(SubmissionPage).where(
+                    SubmissionPage.submission_id.in_(submission_ids)
+                )
+            )
+        )
+        .scalars()
+        .all()
+    ) if submission_ids else []
+    page_ids = {page.id for page in pages}
+    evaluations = list(
+        (
+            await db.execute(select(Evaluation).where(Evaluation.answer_id.in_(answer_ids)))
+        )
+        .scalars()
+        .all()
+    ) if answer_ids else []
+    evaluation_ids = {evaluation.id for evaluation in evaluations}
+    reviews = list(
+        (
+            await db.execute(
+                select(TeacherReview).where(
+                    or_(
+                        TeacherReview.answer_id.in_(answer_ids),
+                        TeacherReview.evaluation_id.in_(evaluation_ids),
+                    )
+                )
+            )
+        )
+        .scalars()
+        .all()
+    ) if answer_ids or evaluation_ids else []
+    teacher_submissions = list(
+        (
+            await db.execute(
+                select(TeacherSubmission).where(
+                    or_(
+                        TeacherSubmission.script_id.in_({script.id for script in scripts}),
+                        TeacherSubmission.submission_id.in_(submission_ids),
+                    )
+                )
+            )
+        )
+        .scalars()
+        .all()
+    ) if scripts or submission_ids else []
+    published = list(
+        (
+            await db.execute(
+                select(PublishedResult).where(
+                    PublishedResult.submission_id.in_(submission_ids)
+                )
+            )
+        )
+        .scalars()
+        .all()
+    ) if submission_ids else []
+    active_jobs = list(
+        (
+            await db.execute(
+                select(ProcessingJob).where(
+                    or_(
+                        ProcessingJob.batch_id == batch.id,
+                        ProcessingJob.submission_id.in_(submission_ids),
+                        ProcessingJob.batch_script_id.in_({script.id for script in scripts}),
+                    ),
+                    ProcessingJob.status.in_({JobStatus.PENDING, JobStatus.RUNNING}),
+                )
+            )
+        )
+        .scalars()
+        .all()
+    ) if scripts or submission_ids else []
+
+    details = {
+        "batch_id": str(batch.id),
+        "exam_id": str(batch.exam_id),
+        "scripts_total": len(scripts),
+        "scripts_with_evaluations": len(evaluations),
+        "scripts_with_teacher_reviews": len(reviews) + len(teacher_submissions),
+        "active_jobs": len(active_jobs),
+        "published_results": len(published),
+    }
+    if evaluations:
+        raise BatchDeletionBlocked(
+            "batch_has_evaluations",
+            "This batch has AI evaluations. Archive/retain it instead; "
+            "deletion is only for test or empty batches.",
+            details,
+        )
+    if reviews or teacher_submissions:
+        raise BatchDeletionBlocked(
+            "batch_has_teacher_reviews",
+            "This batch has teacher reviews. Archive/retain it instead; "
+            "deletion is only for test or empty batches.",
+            details,
+        )
+    if published:
+        raise BatchDeletionBlocked(
+            "batch_has_publications",
+            "Published results depend on this batch. Reopen or archive it instead.",
+            details,
+        )
+    if active_jobs:
+        raise BatchDeletionBlocked(
+            "batch_has_active_jobs",
+            "This batch still has queued or running processing jobs. "
+            "Wait for them to finish or fail before deleting it.",
+            details,
+        )
+
+    storage_keys: list[str] = []
+    for submission in submissions:
+        if submission.original_storage_key:
+            storage_keys.append(submission.original_storage_key)
+    for page in pages:
+        for key in (
+            page.original_storage_key,
+            page.processed_storage_key,
+            page.thumbnail_storage_key,
+        ):
+            if key:
+                storage_keys.append(key)
+    storage_keys = list(dict.fromkeys(storage_keys))
+
+    # FK-safe order. Ledgers (provider_usage) are retained and their optional
+    # FKs are set null by the database; audit rows are never deleted.
+    if answer_ids or evaluation_ids:
+        await db.execute(
+            delete(TeacherReview).where(
+                or_(
+                    TeacherReview.answer_id.in_(answer_ids),
+                    TeacherReview.evaluation_id.in_(evaluation_ids),
+                )
+            )
+        )
+    if evaluation_ids:
+        await db.execute(
+            delete(EvaluationCriterion).where(
+                EvaluationCriterion.evaluation_id.in_(evaluation_ids)
+            )
+        )
+    if answer_ids:
+        await db.execute(delete(Evaluation).where(Evaluation.answer_id.in_(answer_ids)))
+        await db.execute(delete(AnswerRegion).where(AnswerRegion.answer_id.in_(answer_ids)))
+    if page_ids:
+        await db.execute(delete(OCRResult).where(OCRResult.page_id.in_(page_ids)))
+        await db.execute(delete(AnswerRegion).where(AnswerRegion.page_id.in_(page_ids)))
+    if submission_ids:
+        await db.execute(delete(Answer).where(Answer.submission_id.in_(submission_ids)))
+        await db.execute(
+            delete(SubmissionPage).where(
+                SubmissionPage.submission_id.in_(submission_ids)
+            )
+        )
+        await db.execute(
+            delete(TeacherSubmission).where(
+                TeacherSubmission.submission_id.in_(submission_ids)
+            )
+        )
+    if scripts:
+        await db.execute(
+            delete(ProcessingJob).where(
+                or_(
+                    ProcessingJob.batch_id == batch.id,
+                    ProcessingJob.batch_script_id.in_({script.id for script in scripts}),
+                    ProcessingJob.submission_id.in_(submission_ids),
+                )
+            )
+        )
+        await db.execute(
+            delete(TeacherSubmission).where(
+                TeacherSubmission.script_id.in_({script.id for script in scripts})
+            )
+        )
+    await db.execute(delete(BatchJob).where(BatchJob.batch_id == batch.id))
+    await db.execute(delete(ExceptionRecord).where(ExceptionRecord.batch_id == batch.id))
+    await db.execute(delete(ProcessingEvent).where(ProcessingEvent.batch_id == batch.id))
+    if scripts:
+        await db.execute(delete(BatchScript).where(BatchScript.batch_id == batch.id))
+    if submission_ids:
+        await db.execute(delete(Submission).where(Submission.id.in_(submission_ids)))
+    await db.execute(delete(ExamBatch).where(ExamBatch.id == batch.id))
+    await db.flush()
+
+    counts = {
+        "scripts_deleted": len(scripts),
+        "submissions_deleted": len(submissions),
+        "pages_deleted": len(pages),
+        "answers_deleted": len(answers),
+        "evaluations_deleted": len(evaluations),
+        "teacher_reviews_deleted": len(reviews) + len(teacher_submissions),
+    }
+    await audit_service.record(
+        db,
+        action="batch.deleted",
+        entity_type="exam_batch",
+        actor=actor,
+        entity_id=batch.id,
+        description=(
+            f"Deleted test batch '{batch_name}' with {len(scripts)} script(s)."
+        ),
+        old_value={
+            "batch_id": str(batch.id),
+            "exam_id": str(batch_exam_id),
+            **counts,
+        },
+        reason=reason,
+        institution_id=batch_institution_id,
+    )
+    return {
+        "batch_id": batch.id,
+        "counts": counts,
+        "storage_keys": storage_keys,
+    }
+
+
 async def submit_batch(
     db: AsyncSession, *, batch: ExamBatch, actor: User
 ) -> ExamBatch:
@@ -314,26 +593,51 @@ async def submit_batch(
         .all()
     )
     if not scripts:
-        raise BatchError("Add at least one script before submitting the batch.")
+        raise BatchSubmitBlocked(
+            "batch_has_no_scripts",
+            "Add at least one script before submitting the batch.",
+            {"scripts_total": 0},
+        )
 
-    problems: list[str] = []
+    mapping_problems: list[str] = []
     seen_rolls: set[str] = set()
     for script in scripts:
         if not script.student_roll:
-            problems.append(f"{script.original_filename or script.id}: missing roll number.")
+            mapping_problems.append(
+                f"{script.original_filename or script.id}: missing roll number."
+            )
         elif script.student_roll in seen_rolls:
-            problems.append(f"Duplicate roll number {script.student_roll}.")
+            mapping_problems.append(f"Duplicate roll number {script.student_roll}.")
         else:
             seen_rolls.add(script.student_roll)
         if script.page_count <= 0:
-            problems.append(
+            mapping_problems.append(
                 f"{script.student_roll or script.id}: page count must be at least 1."
             )
+    if mapping_problems:
+        unmapped = len(
+            {
+                script.id
+                for script in scripts
+                if not script.student_roll or script.page_count <= 0
+            }
+        )
+        raise BatchSubmitBlocked(
+            "batch_has_unmapped_scripts",
+            "Map every script with a roll number and page count before submitting.",
+            {
+                "scripts_total": len(scripts),
+                "unmapped_scripts": unmapped,
+                "reasons": mapping_problems,
+            },
+        )
+
     exam = await db.get(Exam, batch.exam_id)
     if exam is None:
         raise BatchError("Examination not found.")
+    rubric_problems: list[str] = []
     if exam.rubric_status != RubricStatus.LOCKED:
-        problems.append("The examination rubric is no longer locked.")
+        rubric_problems.append("The examination rubric is no longer locked.")
     current_version = (
         await db.execute(
             select(RubricVersion).where(
@@ -347,12 +651,16 @@ async def submit_batch(
         and current_version is not None
         and batch.rubric_version_id != current_version.id
     ):
-        problems.append(
+        rubric_problems.append(
             "The rubric changed after this batch was created. Create a new batch "
             "under the locked version."
         )
-    if problems:
-        raise BatchError(" ".join(problems))
+    if rubric_problems:
+        raise BatchSubmitBlocked(
+            "batch_rubric_invalid",
+            " ".join(rubric_problems),
+            {"reasons": rubric_problems},
+        )
 
     now = _now()
     batch.status = BatchStatus.SUBMITTED
@@ -530,6 +838,7 @@ async def raise_exception(
     code: str,
     message: str,
     severity: str = "error",
+    details: dict | None = None,
 ) -> ExceptionRecord:
     existing = (
         await db.execute(
@@ -550,6 +859,7 @@ async def raise_exception(
         stage=stage,
         code=code,
         message=message[:4000],
+        details=dict(details or {}),
         severity=severity,
         status=ExceptionStatus.OPEN,
     )
@@ -565,6 +875,7 @@ async def mark_script_exception(
     stage: str,
     code: str,
     message: str,
+    details: dict | None = None,
 ) -> None:
     script = await script_for_submission(db, submission_id)
     if script is None:
@@ -576,6 +887,7 @@ async def mark_script_exception(
         stage=stage,
         code=code,
         message=message,
+        details=details,
     )
     if script.status != ScriptStatus.EXCEPTION:
         previous = script.status
@@ -637,6 +949,26 @@ async def retry_script(
     script.status = ScriptStatus.SUBMITTED
     script.error_message = None
     await db.flush()
+    open_exceptions = list(
+        (
+            await db.execute(
+                select(ExceptionRecord).where(
+                    ExceptionRecord.batch_id == batch.id,
+                    ExceptionRecord.script_id == script.id,
+                    ExceptionRecord.status == ExceptionStatus.OPEN,
+                )
+            )
+        )
+        .scalars()
+        .all()
+    )
+    for record in open_exceptions:
+        await resolve_exception(
+            db,
+            record=record,
+            actor=actor,
+            note="Retried after correcting the processing configuration.",
+        )
     await record_event(
         db,
         batch_id=batch.id,
@@ -786,10 +1118,30 @@ async def progress(db: AsyncSession, batch: ExamBatch) -> dict:
             )
         ).scalar_one()
     )
+    total_scripts = sum(by_status.values())
+    ready_scripts = sum(
+        count
+        for status, count in rows
+        if status
+        in {
+            ScriptStatus.READY_FOR_REVIEW,
+            ScriptStatus.TEACHER_REVIEW,
+            ScriptStatus.REVIEW_COMPLETE,
+            ScriptStatus.RESULTS_READY,
+            ScriptStatus.PUBLISHED,
+        }
+    )
+    needs_attention = open_exceptions > 0 or (
+        batch.status == BatchStatus.READY_FOR_REVIEW
+        and ready_scripts < total_scripts
+    )
     return {
         "batch_id": batch.id,
         "status": batch.status,
-        "total_scripts": sum(by_status.values()),
+        "display_status": "needs_attention" if needs_attention else batch.status.value,
+        "needs_attention": needs_attention,
+        "total_scripts": total_scripts,
+        "ready_scripts": ready_scripts,
         "by_status": by_status,
         "open_exceptions": open_exceptions,
         "updated_at": batch.updated_at,

@@ -66,9 +66,18 @@ class ProcessingError(Exception):
     fail identically on every attempt.
     """
 
-    def __init__(self, message: str, *, retryable: bool = True) -> None:
+    def __init__(
+        self,
+        message: str,
+        *,
+        retryable: bool = True,
+        kind: str = "",
+        details: dict | None = None,
+    ) -> None:
         super().__init__(message)
         self.retryable = retryable
+        self.kind = kind
+        self.details = dict(details or {})
 
 
 async def preflight_ai(provider: AIProvider | None = None) -> None:
@@ -85,7 +94,12 @@ async def preflight_ai(provider: AIProvider | None = None) -> None:
 
 def _fatal_ai_error(exc: AIProviderError) -> bool:
     """Errors that make every remaining page/answer fail the same way."""
-    return exc.kind in ("unavailable", "model_missing", "config")
+    return exc.kind in (
+        "unavailable",
+        "model_missing",
+        "config",
+        "context_length",
+    )
 
 
 # --------------------------------------------------------------------------- #
@@ -388,7 +402,12 @@ async def process_submission(db: AsyncSession, job: ProcessingJob) -> None:
         submission.status = SubmissionStatus.FAILED
         submission.error_message = str(exc)
         await db.flush()
-        raise ProcessingError(str(exc)) from exc
+        raise ProcessingError(
+            str(exc),
+            retryable=exc.retryable,
+            kind=exc.kind,
+            details=exc.details,
+        ) from exc
 
     processed = 0
     failed_pages: list[int] = []
@@ -417,7 +436,12 @@ async def process_submission(db: AsyncSession, job: ProcessingJob) -> None:
                 submission.status = SubmissionStatus.FAILED
                 submission.error_message = str(exc)
                 await db.flush()
-                raise ProcessingError(str(exc), retryable=exc.retryable) from exc
+                raise ProcessingError(
+                    str(exc),
+                    retryable=exc.retryable,
+                    kind=exc.kind,
+                    details=exc.details,
+                ) from exc
             continue
         except Exception as exc:  # one bad page must not kill the batch
             logger.warning("Page %s of %s failed: %s", page.page_number, submission.id, exc)
@@ -677,7 +701,12 @@ async def evaluate_submission(db: AsyncSession, job: ProcessingJob) -> None:
         submission.status = SubmissionStatus.FAILED
         submission.error_message = str(exc)
         await db.flush()
-        raise ProcessingError(str(exc)) from exc
+        raise ProcessingError(
+            str(exc),
+            retryable=exc.retryable,
+            kind=exc.kind,
+            details=exc.details,
+        ) from exc
 
     submission.status = SubmissionStatus.AI_EVALUATING
     await db.flush()
@@ -720,7 +749,12 @@ async def evaluate_submission(db: AsyncSession, job: ProcessingJob) -> None:
                 submission.status = SubmissionStatus.FAILED
                 submission.error_message = str(exc)
                 await db.flush()
-                raise ProcessingError(str(exc), retryable=exc.retryable) from exc
+                raise ProcessingError(
+                    str(exc),
+                    retryable=exc.retryable,
+                    kind=exc.kind,
+                    details=exc.details,
+                ) from exc
         except Exception as exc:  # keep going; surface at the end
             logger.warning("Evaluation error for answer %s: %s", answer.id, exc)
             failures += 1

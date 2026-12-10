@@ -13,7 +13,7 @@ import { Skeleton, Spinner } from "@/components/ui/Spinner";
 import { StatusBadge } from "@/components/ui/StatusBadge";
 import { useToast } from "@/components/ui/Toaster";
 import { batchApi, examApi } from "@/lib/api";
-import { buildBatchManifest, parsePageList } from "@/lib/batches";
+import { batchSubmitBlockReason, buildBatchManifest, parsePageList, stageFiles } from "@/lib/batches";
 import { formatDateTime, pluralize } from "@/lib/format";
 import { canManageBatches } from "@/lib/navigation";
 import {
@@ -305,10 +305,16 @@ export function BatchesPage() {
 
   const addFiles = (incoming: FileList | null) => {
     if (!incoming) return;
-    setUploadErrors([]);
+    // Snapshot the live FileList before React defers the state updater; the
+    // input's onChange resets event.target.value immediately afterwards.
+    const files = Array.from(incoming);
+    if (files.length === 0) return;
+    const staged = stageFiles(files, uploadDrafts.map((draft) => draft.file.name));
+    setUploadErrors(staged.errors);
+    if (staged.accepted.length === 0) return;
     setUploadDrafts((previous) => [
       ...previous,
-      ...Array.from(incoming).map((file) => ({
+      ...staged.accepted.map((file) => ({
         key: draftKey(file),
         file,
         studentName: "",
@@ -391,6 +397,14 @@ export function BatchesPage() {
   const selectedBatch = batch && batch.id === batchFromUrl ? batch : null;
   const openExceptions = selectedBatch?.exceptions.filter((item) => item.status === "open") ?? [];
   const polling = Boolean(selectedBatch && selectedBatch.status !== "draft" && !isTerminalBatch(selectedBatch.status));
+  const submitBlockReason = selectedBatch
+    ? batchSubmitBlockReason({
+        totalScripts: selectedBatch.total_scripts,
+        scripts: selectedBatch.scripts,
+        uploadsPending: uploadScripts.isPending,
+        stagedFiles: uploadDrafts.length,
+      })
+    : null;
 
   return (
     <PageContainer>
@@ -512,7 +526,11 @@ export function BatchesPage() {
                         <span className="truncate text-body-sm font-medium text-on-surface">
                           {item.name}
                         </span>
-                        <StatusBadge tone={batchTone(item.status)} label={batchLabel(item.status)} dot />
+                        <StatusBadge
+                          tone={batchTone(item.display_status ?? item.status)}
+                          label={batchLabel(item.display_status ?? item.status)}
+                          dot
+                        />
                       </span>
                       <span className="flex items-center gap-space-sm font-mono text-label-sm text-outline">
                         <span>{pluralize(item.total_scripts, "script")}</span>
@@ -576,8 +594,12 @@ export function BatchesPage() {
                           {selectedBatch.name}
                         </h2>
                         <StatusBadge
-                          tone={batchTone(selectedBatch.status)}
-                          label={batchLabel(selectedBatch.status)}
+                          tone={batchTone(
+                            selectedBatch.display_status ?? selectedBatch.status,
+                          )}
+                          label={batchLabel(
+                            selectedBatch.display_status ?? selectedBatch.status,
+                          )}
                           dot
                         />
                         {polling ? (
@@ -602,24 +624,31 @@ export function BatchesPage() {
                       </p>
                     </div>
                     {canEdit && selectedBatch.status === "draft" ? (
-                      <button
-                        type="button"
-                        className="btn-primary px-space-md py-1.5 text-label-md"
-                        onClick={() => submitBatch.mutate()}
-                        disabled={submitBatch.isPending || selectedBatch.total_scripts === 0}
-                        title={
-                          selectedBatch.total_scripts === 0
-                            ? "Add at least one script before submitting."
-                            : "Validate and submit the batch for processing"
-                        }
-                      >
-                        {submitBatch.isPending ? (
-                          <Spinner className="h-3.5 w-3.5 border-white/40 border-t-white" />
-                        ) : (
-                          <Icon name="send" className="text-[16px]" />
-                        )}
-                        Submit batch
-                      </button>
+                      <div className="flex flex-col items-end gap-1">
+                        <button
+                          type="button"
+                          className="btn-primary px-space-md py-1.5 text-label-md"
+                          onClick={() => submitBatch.mutate()}
+                          disabled={submitBatch.isPending || Boolean(submitBlockReason)}
+                          title={
+                            submitBatch.isPending
+                              ? "Submitting…"
+                              : submitBlockReason ?? "Validate and submit the batch for processing"
+                          }
+                        >
+                          {submitBatch.isPending ? (
+                            <Spinner className="h-3.5 w-3.5 border-white/40 border-t-white" />
+                          ) : (
+                            <Icon name="send" className="text-[16px]" />
+                          )}
+                          Submit batch
+                        </button>
+                        {submitBlockReason ? (
+                          <span className="text-right text-label-sm text-review-fg">
+                            {submitBlockReason}
+                          </span>
+                        ) : null}
+                      </div>
                     ) : null}
                   </div>
 
@@ -640,7 +669,11 @@ export function BatchesPage() {
 
                   <div className="flex flex-col gap-space-xs">
                     <div className="flex items-center justify-between font-mono text-label-sm text-on-surface-variant">
-                      <span>{batchLabel(selectedBatch.status)}</span>
+                      <span>
+                        {batchLabel(
+                          selectedBatch.display_status ?? selectedBatch.status,
+                        )}
+                      </span>
                       <span>{batchPercent(selectedBatch.status)}% of intake flow</span>
                     </div>
                     <ProgressBar
@@ -681,7 +714,10 @@ export function BatchesPage() {
                       <h3 className="text-label-md font-semibold uppercase tracking-wider text-primary">
                         Upload scripts
                       </h3>
-                      <span className="text-label-sm text-outline">
+                      <span
+                        className="text-label-sm text-outline"
+                        aria-live="polite"
+                      >
                         {pluralize(uploadDrafts.length, "file")} staged
                       </span>
                     </div>
@@ -964,6 +1000,14 @@ export function BatchesPage() {
                               ) : null}
                             </div>
                             <p className="mt-1 text-body-sm text-on-surface">{exception.message}</p>
+                            {exception.details &&
+                            Object.keys(exception.details).length > 0 ? (
+                              <p className="font-mono text-[10px] text-outline">
+                                {Object.entries(exception.details)
+                                  .map(([key, value]) => `${key}=${String(value)}`)
+                                  .join(" · ")}
+                              </p>
+                            ) : null}
                             <p className="font-mono text-[10px] text-outline">
                               {formatDateTime(exception.created_at)}
                               {exception.resolution_note

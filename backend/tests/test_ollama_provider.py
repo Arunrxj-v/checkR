@@ -241,6 +241,7 @@ async def test_transcribe_page_sends_image_and_parses_structure():
     assert body["model"] == "gemma3:4b"
     assert body["stream"] is False
     assert body["format"] == "json"
+    assert body["options"]["num_ctx"] == 16384
 
     # The actual page image travels with the request.
     user_message = body["messages"][1]
@@ -363,6 +364,31 @@ async def test_schema_violating_output_is_retried():
         await provider.aclose()
 
 
+async def test_context_length_400_is_structured():
+    def handler(request: httpx.Request) -> httpx.Response:
+        return httpx.Response(
+            400,
+            text=(
+                '{"error":"request (4390 tokens) exceeds the available context '
+                'size (4096 tokens), try increasing it"}'
+            ),
+        )
+
+    provider = make_provider(handler)
+    try:
+        with pytest.raises(AIProviderError) as excinfo:
+            await provider.transcribe_page(IMAGE, page_number=1)
+    finally:
+        await provider.aclose()
+
+    assert excinfo.value.kind == "context_length"
+    assert excinfo.value.retryable is False
+    assert excinfo.value.details == {
+        "requested_tokens": 4390,
+        "context_size": 4096,
+    }
+
+
 # --------------------------------------------------------------------------- #
 # Evaluation
 # --------------------------------------------------------------------------- #
@@ -387,6 +413,7 @@ async def test_evaluate_answer_maps_criteria_and_provenance():
 
     # A vision-capable evaluation model receives the answer image.
     assert len(captured["body"]["messages"][1]["images"]) == 1
+    assert captured["body"]["options"]["num_ctx"] == 16384
 
     assert result.provider == "ollama"
     assert result.model == "gemma3:4b"

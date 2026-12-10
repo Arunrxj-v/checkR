@@ -83,6 +83,7 @@ def get_provider() -> AIProvider:
 
 async def shutdown_provider() -> None:
     shutdown_stage_providers()
+    shutdown_extraction_provider()
     try:
         provider = get_provider()
     except Exception:  # pragma: no cover - defensive
@@ -133,3 +134,32 @@ def get_stage_provider(stage: str) -> AIProvider:
 
 def shutdown_stage_providers() -> None:
     _stage_cache.clear()
+
+
+_extraction_provider: AIProvider | None = None
+
+
+def get_extraction_provider() -> AIProvider:
+    """Provider dedicated to rubric extraction.
+
+    Extraction has its own model because the evaluation model is often a small,
+    fast model that cannot produce criterion-level rows. This provider is kept
+    separate so changing extraction does not mutate global AI settings or the
+    evaluation stage.
+    """
+    global _extraction_provider
+    if _extraction_provider is None:
+        name = settings.rubric_extraction_provider_effective
+        model = settings.rubric_extraction_model_effective or None
+        if name == "ollama":
+            from app.ai.ollama import OllamaProvider
+
+            _extraction_provider = OllamaProvider(evaluation_model=model)
+        else:
+            _extraction_provider = build_provider(name, model=model)
+    return _extraction_provider
+
+
+def shutdown_extraction_provider() -> None:
+    global _extraction_provider
+    _extraction_provider = None

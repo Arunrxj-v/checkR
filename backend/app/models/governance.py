@@ -204,6 +204,9 @@ class RubricExtraction(UUIDPrimaryKeyMixin, TimestampMixin, Base):
     provider: Mapped[str | None] = mapped_column(String(60))
     model: Mapped[str | None] = mapped_column(String(160))
     prompt_version: Mapped[str | None] = mapped_column(String(60))
+    extraction_mode: Mapped[str] = mapped_column(
+        String(20), default="single_pass", nullable=False
+    )
     raw_response: Mapped[dict] = mapped_column(JSONType, default=dict, nullable=False)
     parsed_json: Mapped[dict] = mapped_column(JSONType, default=dict, nullable=False)
     warnings: Mapped[list] = mapped_column(JSONType, default=list, nullable=False)

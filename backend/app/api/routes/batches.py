@@ -8,9 +8,11 @@ import uuid
 from typing import Annotated
 
 from fastapi import APIRouter, Depends, File, Form, HTTPException, UploadFile, status
+from fastapi.responses import JSONResponse
 from sqlalchemy import select
 
 from app.api.deps import (
+    BatchForDelete,
     BatchForRead,
     BatchForRetry,
     BatchForSubmit,
@@ -20,12 +22,15 @@ from app.api.deps import (
     require_exam_permission,
 )
 from app.core.config import settings
-from app.db.enums import ScriptStatus, UserRole
+from app.core.logging import get_logger
+from app.db.enums import BatchStatus, ExceptionStatus, ScriptStatus, UserRole
 from app.models.batch import BatchScript, ExamBatch, ExceptionRecord
 from app.models.exam import Exam
 from app.models.user import User
 from app.schemas.batch import (
     BatchCreate,
+    BatchDeleteOut,
+    BatchDeleteRequest,
     BatchDetail,
     BatchOut,
     BatchProgress,
@@ -36,10 +41,12 @@ from app.schemas.batch import (
     ScriptUpdate,
 )
 from app.services import batch_service, rbac_service, submission_service
-from app.services.batch_service import BatchError
+from app.services.batch_service import BatchDeletionBlocked, BatchError, BatchSubmitBlocked
 from app.services.submission_service import UploadError
+from app.storage import StorageError, get_storage
 
 router = APIRouter(tags=["batches"])
+logger = get_logger(__name__)
 
 ExamForBatchCreate = Annotated[
     Exam, Depends(require_exam_permission(rbac_service.Permission.BATCH_CREATE))
@@ -114,11 +121,20 @@ async def _detail(db, batch: ExamBatch, user: User) -> BatchDetail:
             ScriptStatus.PUBLISHED,
         }
     )
+    open_exceptions = sum(
+        1 for record in exceptions if record.status == ExceptionStatus.OPEN
+    )
+    needs_attention = open_exceptions > 0 or (
+        batch.status == BatchStatus.READY_FOR_REVIEW and ready < len(scripts)
+    )
     return BatchDetail(
         id=batch.id,
         exam_id=batch.exam_id,
         name=batch.name,
         status=batch.status,
+        display_status="needs_attention" if needs_attention else batch.status.value,
+        needs_attention=needs_attention,
+        open_exceptions=open_exceptions,
         total_scripts=len(scripts),
         ready_scripts=ready,
         exception_scripts=sum(1 for s in scripts if s.status == ScriptStatus.EXCEPTION),
@@ -368,12 +384,92 @@ async def delete_script(
     return await _detail(db, batch, user)
 
 
+@router.delete("/batches/{batch_id}", response_model=BatchDeleteOut)
+async def delete_batch(
+    batch: BatchForDelete,
+    payload: BatchDeleteRequest,
+    db: DbSession,
+    user: CurrentUser,
+) -> BatchDeleteOut | JSONResponse:
+    """Delete a disposable test batch with typed confirmation.
+
+    This is deliberately not a normal UI action. It refuses when any script
+    has evaluations, teacher reviews, publications or active processing jobs.
+    """
+    confirmation = payload.confirm.strip()
+    if confirmation not in {"DELETE", str(batch.id)}:
+        return JSONResponse(
+            status_code=status.HTTP_400_BAD_REQUEST,
+            content={
+                "error": {
+                    "code": "confirmation_required",
+                    "message": "Type DELETE or the batch id to confirm this deletion.",
+                    "batch_id": str(batch.id),
+                }
+            },
+        )
+    try:
+        result = await batch_service.delete_batch(
+            db, batch=batch, actor=user, reason=payload.reason
+        )
+    except BatchDeletionBlocked as exc:
+        return JSONResponse(
+            status_code=status.HTTP_409_CONFLICT,
+            content={
+                "error": {
+                    "code": exc.code,
+                    "message": exc.message,
+                    **exc.details,
+                    "actions": ["archive_batch", "apply_to_new_exam"],
+                }
+            },
+        )
+
+    # Make the database deletion durable before removing objects. A failed
+    # object cleanup cannot resurrect the rows, so it is reported explicitly.
+    await db.commit()
+    failures: list[str] = []
+    if result["storage_keys"]:
+        storage = get_storage()
+        for key in result["storage_keys"]:
+            try:
+                await storage.delete(key)
+            except (StorageError, OSError) as exc:
+                failures.append(key)
+                logger.warning("Could not delete batch storage object %s: %s", key, exc)
+    counts = result["counts"]
+    return BatchDeleteOut(
+        batch_id=result["batch_id"],
+        deleted=True,
+        scripts_deleted=counts["scripts_deleted"],
+        submissions_deleted=counts["submissions_deleted"],
+        pages_deleted=counts["pages_deleted"],
+        answers_deleted=counts["answers_deleted"],
+        evaluations_deleted=counts["evaluations_deleted"],
+        teacher_reviews_deleted=counts["teacher_reviews_deleted"],
+        objects_deleted=len(result["storage_keys"]) - len(failures),
+        object_delete_failures=failures,
+        partial_failure=bool(failures),
+    )
+
+
 @router.post("/batches/{batch_id}/submit", response_model=BatchDetail)
 async def submit_batch(
     batch: BatchForSubmit, db: DbSession, user: CurrentUser
-) -> BatchDetail:
+) -> BatchDetail | JSONResponse:
     try:
         await batch_service.submit_batch(db, batch=batch, actor=user)
+    except BatchSubmitBlocked as exc:
+        return JSONResponse(
+            status_code=status.HTTP_422_UNPROCESSABLE_ENTITY,
+            content={
+                "error": {
+                    "code": exc.code,
+                    "message": exc.message,
+                    **exc.details,
+                }
+            },
+        )
     except BatchError as exc:
         raise HTTPException(status_code=status.HTTP_400_BAD_REQUEST, detail=str(exc)) from exc
     return await _detail(db, batch, user)

@@ -149,6 +149,7 @@ class ExceptionRecord(UUIDPrimaryKeyMixin, TimestampMixin, Base):
     stage: Mapped[str] = mapped_column(String(40), nullable=False)
     code: Mapped[str] = mapped_column(String(60), nullable=False)
     message: Mapped[str] = mapped_column(Text, nullable=False)
+    details: Mapped[dict] = mapped_column(JSONType, default=dict, nullable=False)
     severity: Mapped[str] = mapped_column(String(20), default="error", nullable=False)
     status: Mapped[ExceptionStatus] = mapped_column(
         SAEnum(ExceptionStatus, native_enum=False, length=20),

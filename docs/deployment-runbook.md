@@ -8,16 +8,15 @@ the Docker daemon is unavailable. Anything not observed is called out.
 
 - Repository: `https://github.com/Arunrxj-v/checkR`, branch `master`.
 - Baseline commit: `d57d4eb` (clean clone).
-- Migration head: `b7c1e9a4d2f0` (adds rubric-extraction staging and source
-  references). Previous head: `f4b7c2d91e60` (tenancy, rubric versions,
-  batches, assignments, publication and usage ledgers); before that
-  `c9f1d2a74b08`.
-- Backend tests: `224 passed, 2 skipped` with
+- Migration head: `d4e9a2b7c1f3` (adds structured exception details). Previous
+  head: `c3d8f1a6b2e4` (extraction mode for the dedicated 8B rubric extractor),
+  then `b7c1e9a4d2f0` (rubric-extraction staging and source references), then
+  `f4b7c2d91e60` (tenancy, rubric versions, batches, assignments, publication
+  and usage ledgers), then `c9f1d2a74b08`.
+- Backend tests: `255 passed, 2 skipped` with
   `PYTHONPATH=. pytest -q` (the two skips are opt-in Ollama/real-provider
   integration tests).
-- Ruff: `ruff check app tests` clean. Repo-root `ruff check .` still reports
-  style errors in the two pre-existing Alembic migration files; use
-  `ruff check app tests` for the application gate.
+- Ruff: `ruff check .` clean, including the Alembic migrations.
 - Frontend: see `docs/implementation-report.md` for the final counts.
 - PostgreSQL 16.15: upgrade → downgrade → upgrade verified on a disposable
   database. SQLite upgrade/downgrade also verified (FK DDL is skipped on

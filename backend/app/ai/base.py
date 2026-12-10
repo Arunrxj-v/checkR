@@ -78,11 +78,20 @@ class AIProviderError(Exception):
     * ``model_missing``  — the configured model is not installed
     * ``timeout``        — the request exceeded the configured timeout
     * ``bad_response``   — the model returned unusable output (after retries)
+    * ``context_length`` — the request exceeded the model's context window
     * ``config``         — a configuration problem (missing key, disabled, …)
     * ``""``             — uncategorised
     """
 
-    def __init__(self, message: str, *, retryable: bool = True, kind: str = "") -> None:
+    def __init__(
+        self,
+        message: str,
+        *,
+        retryable: bool = True,
+        kind: str = "",
+        details: dict[str, Any] | None = None,
+    ) -> None:
         super().__init__(message)
         self.retryable = retryable
         self.kind = kind
+        self.details = dict(details or {})

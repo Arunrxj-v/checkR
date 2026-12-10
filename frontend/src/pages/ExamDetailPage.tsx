@@ -21,6 +21,7 @@ import {
   canExtractRubric,
   extractionIsActive,
   extractionStatusLabel,
+  replacementErrorFrom,
 } from "@/lib/extraction";
 import {
   canLockRubric,
@@ -87,6 +88,7 @@ export function ExamDetailPage() {
   const [paperInputVersion, setPaperInputVersion] = useState(0);
   const [extractionId, setExtractionId] = useState<string | null>(null);
   const [extractionOpen, setExtractionOpen] = useState(false);
+  const [applyError, setApplyError] = useState<unknown>(null);
 
   const examQuery = useQuery({
     queryKey: ["exam", examId],
@@ -279,6 +281,7 @@ export function ExamDetailPage() {
       });
     },
     onSuccess: () => {
+      setApplyError(null);
       setExtractionOpen(false);
       setExtractionId(null);
       void queryClient.invalidateQueries({ queryKey: ["exam", examId] });
@@ -290,8 +293,14 @@ export function ExamDetailPage() {
         detail: "Questions are in the normal editor. The rubric remains unlocked.",
       });
     },
-    onError: (err) =>
-      notify("Could not apply extraction", { tone: "critical", detail: errorText(err) }),
+    onError: (err) => {
+      setApplyError(err);
+      // A structured replacement blocker is rendered inline with safe actions,
+      // not as a generic toast.
+      if (!replacementErrorFrom(err)) {
+        notify("Could not apply extraction", { tone: "critical", detail: errorText(err) });
+      }
+    },
   });
 
   const discardExtraction = useMutation({
@@ -664,15 +673,24 @@ export function ExamDetailPage() {
         extraction={latestExtraction}
         hasExistingQuestions={exam.questions.length > 0}
         pending={applyExtraction.isPending || discardExtraction.isPending}
-        onClose={() => setExtractionOpen(false)}
-        onApply={(draft, options) =>
+        applyError={applyError}
+        onClearApplyError={() => setApplyError(null)}
+        onClose={() => {
+          setExtractionOpen(false);
+          setApplyError(null);
+        }}
+        onApply={(draft, options) => {
+          setApplyError(null);
           applyExtraction.mutate({
             draft,
             acceptWarnings: options.acceptWarnings,
             replaceExisting: options.replaceExisting,
-          })
-        }
-        onDiscard={() => discardExtraction.mutate()}
+          });
+        }}
+        onDiscard={() => {
+          setApplyError(null);
+          discardExtraction.mutate();
+        }}
       />
 
       {marksVisible && totalCriteriaMarks !== exam.total_marks && exam.questions.length > 0 ? (

@@ -252,6 +252,9 @@ async def review_queue(db: AsyncSession, *, user: User) -> list[dict]:
         .join(ExamBatch, ExamBatch.id == BatchScript.batch_id)
         .join(Exam, Exam.id == ExamBatch.exam_id)
         .where(
+            # TEACHER_REVIEW is an in-progress review, not a processing or
+            # exception state; include it so the teacher can resume. Scripts in
+            # EXCEPTION/OCR/EVALUATION are never in the review queue.
             BatchScript.status.in_(
                 [ScriptStatus.READY_FOR_REVIEW, ScriptStatus.TEACHER_REVIEW]
             )

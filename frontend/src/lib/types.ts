@@ -73,10 +73,15 @@ export type RubricExtractionStatus =
   | "applied"
   | "discarded";
 
+export type SourceMatch = "exact" | "normalized" | "fuzzy" | "missing";
+
 export interface SourceReference {
   document: "question_paper" | "answer_key";
   page: number;
   excerpt: string;
+  /** Filled by backend validation; the excerpt is never rewritten. */
+  source_match?: SourceMatch | null;
+  source_match_score?: number | null;
 }
 
 export interface ExtractionCriterion {
@@ -118,7 +123,57 @@ export interface ExtractionValidation {
   requires_override: boolean;
   question_count: number;
   computed_total_marks: number;
+  extraction_mode?: "single_pass" | "two_pass";
   warnings: string[];
+}
+
+export interface ReplacementBlocker {
+  code: string;
+  message: string;
+  actions: string[];
+}
+
+export interface BatchReplacementInfo {
+  id: string;
+  name: string;
+  status: string;
+  scripts_total: number;
+  scripts_with_evaluations: number;
+  scripts_with_teacher_reviews: number;
+  active: boolean;
+  can_delete: boolean;
+}
+
+export interface RubricReplacementPreflight {
+  can_replace: boolean;
+  scripts_total: number;
+  scripts_with_evaluations: number;
+  scripts_with_teacher_reviews: number;
+  active_batches: number;
+  blockers: ReplacementBlocker[];
+  batches: BatchReplacementInfo[];
+}
+
+export interface ApplyToNewExamResult {
+  new_exam_id: string;
+  source_exam_id: string;
+  extraction_id: string;
+  question_count: number;
+  total_marks: number;
+}
+
+export interface BatchDeleteResult {
+  batch_id: string;
+  deleted: boolean;
+  scripts_deleted: number;
+  submissions_deleted: number;
+  pages_deleted: number;
+  answers_deleted: number;
+  evaluations_deleted: number;
+  teacher_reviews_deleted: number;
+  objects_deleted: number;
+  object_delete_failures: string[];
+  partial_failure: boolean;
 }
 
 export interface RubricExtraction {
@@ -128,6 +183,7 @@ export interface RubricExtraction {
   provider: string | null;
   model: string | null;
   prompt_version: string | null;
+  extraction_mode?: "single_pass" | "two_pass" | null;
   confidence: number | null;
   warnings: string[];
   error: string | null;
@@ -311,6 +367,9 @@ export interface Batch {
   exam_id: string;
   name: string;
   status: BatchStatus;
+  display_status?: string | null;
+  needs_attention?: boolean;
+  open_exceptions?: number;
   total_scripts: number;
   ready_scripts: number;
   exception_scripts: number;
@@ -340,6 +399,7 @@ export interface BatchException {
   stage: string;
   code: string;
   message: string;
+  details?: Record<string, unknown>;
   severity: string;
   status: ExceptionStatus;
   resolution_note: string | null;
@@ -354,7 +414,10 @@ export interface BatchDetail extends Batch {
 export interface BatchProgress {
   batch_id: string;
   status: BatchStatus;
+  display_status?: string | null;
+  needs_attention?: boolean;
   total_scripts: number;
+  ready_scripts?: number;
   by_status: Record<string, number>;
   open_exceptions: number;
   updated_at: string;
@@ -808,6 +871,17 @@ export interface AppSettings {
     evaluation_detail: string;
     confidence_high: number;
     confidence_medium: number;
+  };
+  rubric_extraction: {
+    provider: string;
+    model: string;
+    prompt_version: string;
+    timeout: number;
+    num_ctx: number;
+    num_predict: number;
+    temperature: number;
+    think: boolean;
+    keep_alive: string;
   };
   storage: { provider: string };
   uploads: {

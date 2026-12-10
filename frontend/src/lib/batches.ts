@@ -144,3 +144,68 @@ export function buildBatchManifest(drafts: BatchManifestDraft[]): BatchManifestR
 
   return { entries, errors, valid: errors.length === 0 };
 }
+
+
+/** Normalise a filename for duplicate staging checks. */
+function normalizedFilename(filename: string): string {
+  return filename.trim().toLowerCase();
+}
+
+export interface StagedFileLike {
+  name: string;
+}
+
+export interface StageFilesResult<T extends StagedFileLike> {
+  accepted: T[];
+  errors: string[];
+}
+
+/**
+ * Snapshot and de-duplicate a FileList before it reaches React state.
+ *
+ * `FileList` is live: clearing the input's value after the change event can
+ * empty it before a deferred state updater runs. Callers must pass a real
+ * array (via `Array.from`) and the names already staged.
+ */
+export function stageFiles<T extends StagedFileLike>(
+  incoming: T[],
+  existingNames: Iterable<string>,
+): StageFilesResult<T> {
+  const seen = new Set(Array.from(existingNames, normalizedFilename));
+  const accepted: T[] = [];
+  const errors: string[] = [];
+  for (const file of incoming) {
+    const key = normalizedFilename(file.name);
+    if (seen.has(key)) {
+      errors.push(
+        `${file.name} is already staged. Remove it before selecting it again.`,
+      );
+      continue;
+    }
+    seen.add(key);
+    accepted.push(file);
+  }
+  return { accepted, errors };
+}
+
+export interface BatchSubmitGateInput {
+  totalScripts: number;
+  scripts: Array<{ student_roll?: string | null; page_count?: number | null }>;
+  uploadsPending: boolean;
+  stagedFiles: number;
+}
+
+/** Why "Submit batch" must stay disabled, or null when it is ready. */
+export function batchSubmitBlockReason(input: BatchSubmitGateInput): string | null {
+  if (input.uploadsPending) return "Wait for the current upload to finish.";
+  if (input.stagedFiles > 0) return "Upload the staged files before submitting the batch.";
+  if (input.totalScripts === 0) return "Add at least one script before submitting.";
+  const unmapped = input.scripts.filter(
+    (script) =>
+      !script.student_roll?.trim() || (script.page_count ?? 0) <= 0,
+  );
+  if (unmapped.length > 0) {
+    return `${unmapped.length} script(s) still need a roll number and page count.`;
+  }
+  return null;
+}

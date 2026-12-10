@@ -103,6 +103,8 @@ async def create_exam(payload: ExamCreate, db: DbSession, user: CurrentUser) -> 
 async def get_exam(exam: OwnedExam, db: DbSession, user: CurrentUser) -> ExamDetail:
     full = await exam_service.get_exam(db, exam.id)
     out = ExamDetail.model_validate(full)
+    out.has_question_paper = bool(full.question_paper_storage_key)
+    out.has_answer_key = bool(full.answer_key_storage_key)
     roles, provisioned = await rbac_service.active_roles(db, user)
     if provisioned and roles == {UserRole.UPLOADER}:
         # Uploaders need the exam identity to create a batch, not the rubric

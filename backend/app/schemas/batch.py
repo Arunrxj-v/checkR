@@ -37,6 +37,7 @@ class ExceptionOut(ORMModel):
     stage: str
     code: str
     message: str
+    details: dict = Field(default_factory=dict)
     severity: str
     status: ExceptionStatus
     resolution_note: str | None = None
@@ -48,6 +49,9 @@ class BatchOut(ORMModel):
     exam_id: uuid.UUID
     name: str
     status: BatchStatus
+    display_status: str | None = None
+    needs_attention: bool = False
+    open_exceptions: int = 0
     total_scripts: int = 0
     ready_scripts: int = 0
     exception_scripts: int = 0
@@ -64,7 +68,10 @@ class BatchDetail(BatchOut):
 class BatchProgress(ORMModel):
     batch_id: uuid.UUID
     status: BatchStatus
+    display_status: str | None = None
+    needs_attention: bool = False
     total_scripts: int = 0
+    ready_scripts: int = 0
     by_status: dict[str, int] = Field(default_factory=dict)
     open_exceptions: int = 0
     updated_at: dt.datetime
@@ -89,3 +96,24 @@ class ManifestEntry(ORMModel):
 
 class ExceptionResolve(ORMModel):
     resolution_note: str = Field(min_length=3, max_length=2000)
+
+
+class BatchDeleteRequest(ORMModel):
+    """Explicit, typed confirmation for deleting a test/empty batch."""
+
+    confirm: str = Field(min_length=1, max_length=80)
+    reason: str | None = Field(default=None, max_length=1000)
+
+
+class BatchDeleteOut(ORMModel):
+    batch_id: uuid.UUID
+    deleted: bool
+    scripts_deleted: int = 0
+    submissions_deleted: int = 0
+    pages_deleted: int = 0
+    answers_deleted: int = 0
+    evaluations_deleted: int = 0
+    teacher_reviews_deleted: int = 0
+    objects_deleted: int = 0
+    object_delete_failures: list[str] = Field(default_factory=list)
+    partial_failure: bool = False

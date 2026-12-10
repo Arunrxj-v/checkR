@@ -176,6 +176,10 @@ BatchForSubmit = Annotated[
 BatchForRetry = Annotated[
     ExamBatch, Depends(require_batch_permission(Permission.BATCH_RETRY))
 ]
+#: Destructive test-batch deletion is exam-cell/admin only (EXAM_EDIT).
+BatchForDelete = Annotated[
+    ExamBatch, Depends(require_batch_permission(Permission.EXAM_EDIT))
+]
 
 
 async def _exam_for_submission(db: AsyncSession, submission: Submission) -> Exam | None:

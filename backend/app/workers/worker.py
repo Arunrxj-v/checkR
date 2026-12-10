@@ -107,8 +107,13 @@ class Worker:
                                     batch_db,
                                     submission_id=job.submission_id,
                                     stage=job.job_type.value,
-                                    code="job_failed",
+                                    code=(
+                                        "context_length"
+                                        if getattr(exc, "kind", "") == "context_length"
+                                        else "job_failed"
+                                    ),
                                     message=str(exc),
+                                    details=getattr(exc, "details", None),
                                 )
                                 await batch_service.update_job_ledger(
                                     batch_db,

@@ -294,6 +294,17 @@ async def get_settings(user: CurrentUser, db: DbSession) -> dict:
             "confidence_high": settings.ai_confidence_high,
             "confidence_medium": settings.ai_confidence_medium,
         },
+        "rubric_extraction": {
+            "provider": settings.rubric_extraction_provider_effective,
+            "model": settings.rubric_extraction_model_effective,
+            "prompt_version": settings.rubric_extraction_prompt_version,
+            "timeout": settings.rubric_extraction_timeout,
+            "num_ctx": settings.rubric_extraction_num_ctx,
+            "num_predict": settings.rubric_extraction_num_predict,
+            "temperature": settings.rubric_extraction_temperature,
+            "think": settings.rubric_extraction_think,
+            "keep_alive": settings.rubric_extraction_keep_alive,
+        },
         "storage": {"provider": settings.storage_provider},
         "uploads": {
             "max_upload_mb": settings.max_upload_mb,

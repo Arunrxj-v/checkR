@@ -437,8 +437,14 @@ list. Highlights:
 | `OLLAMA_BASE_URL` | `http://localhost:11434` | Ollama endpoint; compose overrides it to `http://host.docker.internal:11434` for containers |
 | `OLLAMA_OCR_MODEL` | `qwen3-vl:2b-instruct-q4_K_M` | Vision model used for handwriting OCR / answer-sheet reading |
 | `OLLAMA_EVALUATION_MODEL` | `qwen2.5:1.5b` | Text model used for rubric evaluation & criterion grading |
+| `RUBRIC_EXTRACTION_PROVIDER` | *(empty → `AI_PROVIDER`)* | Dedicated extraction provider; never reuses the evaluation stage |
+| `RUBRIC_EXTRACTION_MODEL` | `qwen3:8b` | Dedicated extraction model; empty falls back to the evaluation model with a startup warning |
+| `RUBRIC_EXTRACTION_TIMEOUT` / `RUBRIC_EXTRACTION_NUM_CTX` | `900` / `16384` | Extraction request timeout / context window |
+| `RUBRIC_EXTRACTION_NUM_PREDICT` / `RUBRIC_EXTRACTION_TEMPERATURE` | `8192` / `0.0` | Extraction output budget / sampling temperature |
+| `RUBRIC_EXTRACTION_THINK` / `RUBRIC_EXTRACTION_KEEP_ALIVE` | `false` / `0` | Disable Qwen3 reasoning for strict JSON / unload after the job |
+| `RUBRIC_EXTRACTION_PROMPT_VERSION` | `rubric_extraction_v2` | Versioned extraction prompt (`v1` kept for history) |
 | `OLLAMA_UNLOAD_AFTER_STAGE` | `true` | Unload model at stage boundaries (8 GB memory optimization) |
-| `OLLAMA_NUM_CTX` | `4096` | Context window size |
+| `OLLAMA_NUM_CTX` | `16384` | Context window size |
 | `OLLAMA_PROBE_TIMEOUT` / `OLLAMA_INFERENCE_TTL` | `90` / `60` | Settings model-check timeout / health-check result reuse (seconds) |
 | `AI_CONFIDENCE_HIGH` / `AI_CONFIDENCE_MEDIUM` | `0.85` / `0.60` | Confidence banding |
 | `STORAGE_PROVIDER` | `local` | `local` \| `s3` |
@@ -548,7 +554,7 @@ ollama pull qwen2.5:1.5b
 To prevent out-of-memory errors on 8 GB unified memory:
 - **Sequential Execution**: Models are never loaded simultaneously. `qwen3-vl` runs first for page transcription; once OCR for the submission completes, it is unloaded (`keep_alive: 0`). `qwen2.5` then loads to grade the answers against the rubric, and is unloaded once evaluation completes (`OLLAMA_UNLOAD_AFTER_STAGE=true`).
 - **Cross-Process Advisory Locking**: A PostgreSQL session-level advisory lock coordinates inference jobs so that worker processes and API health probes never run concurrent inference or trigger simultaneous model loads.
-- **Bounded Context**: Context length is capped at `OLLAMA_NUM_CTX=4096` to keep KV cache memory small.
+- **Bounded Context**: Context length is set to `OLLAMA_NUM_CTX=16384`, enough for multi-page OCR/evaluation requests while keeping the KV cache bounded.
 
 ### Starting CheckR
 
@@ -624,6 +630,9 @@ All routes are under `/api`. Authentication is a bearer JWT.
 | `PATCH` | `/exams/{id}/extractions/{extraction_id}` | Edit the staged draft |
 | `POST` | `/exams/{id}/extractions/{extraction_id}/apply` | Apply the draft and leave the rubric unlocked |
 | `POST` | `/exams/{id}/extractions/{extraction_id}/discard` | Discard the draft |
+| `GET` | `/exams/{id}/rubric-replacement-preflight` | Explain attached-script blockers before apply |
+| `POST` | `/exams/{id}/extractions/{extraction_id}/apply-to-new-exam` | Clone the draft into a clean draft exam with linked papers |
+| `DELETE` | `/batches/{batch_id}` | Audited deletion of a disposable test batch (typed confirmation) |
 
 **Auth**
 
@@ -732,11 +741,11 @@ and fails closed until the server has answered.
 
 ```bash
 cd backend
-.venv/bin/python -m pytest -q          # 224 passed, 2 skipped (real-model tests are opt-in)
+.venv/bin/python -m pytest -q          # 255 passed, 2 skipped (real-model tests are opt-in)
 .venv/bin/ruff check app tests         # lint (also run in CI)
 
 cd ../frontend
-npm test                               # 61 tests — vitest
+npm test                               # 78 tests — vitest
 ```
 
 `backend/tests/test_ollama_integration.py` runs the *real* dual-model pipeline
