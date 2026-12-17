@@ -335,6 +335,8 @@ async def evaluate_answer(
             input_text=(question.text or "") + "\n" + (answer.transcription or ""),
             output_text=result.reasoning,
             latency_ms=elapsed_ms,
+            prompt_tokens=result.prompt_tokens,
+            completion_tokens=result.output_tokens,
         )
 
     validation = validate_evaluation(

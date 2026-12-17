@@ -18,6 +18,24 @@ from app.core.logging import get_logger
 logger = get_logger(__name__)
 
 
+def assert_openclaw_allowed() -> None:
+    """Refuse the demo provider in production unless explicitly acknowledged.
+
+    The OpenClaw Gateway token is operator-level, so running it in production
+    without a deliberate acknowledgement would be an unsafe default.
+    """
+    if not settings.is_production:
+        return
+    if not settings.openclaw_demo_only:
+        raise AIProviderError(
+            "AI_PROVIDER=openclaw is a demo integration with an operator-level "
+            "Gateway token. Set OPENCLAW_DEMO_ONLY=true to acknowledge it, or use "
+            "another provider in production.",
+            retryable=False,
+            kind="config",
+        )
+
+
 def build_provider(name: str | None = None, model: str | None = None) -> AIProvider:
     """Instantiate the configured AI provider.
 
@@ -66,10 +84,16 @@ def build_provider(name: str | None = None, model: str | None = None) -> AIProvi
 
         return LocalVisionProvider(model=model) if model else LocalVisionProvider()
 
+    if provider == "openclaw":
+        assert_openclaw_allowed()
+        from app.ai.openclaw import OpenClawProvider
+
+        return OpenClawProvider(evaluation_model=model) if model else OpenClawProvider()
+
     # Never fall back to mock: fabricated results are worse than a clear error.
     raise AIProviderError(
         f"Unknown AI provider {provider!r}. Set AI_PROVIDER to one of: "
-        "ollama, local, gemini, openai, anthropic (mock is for tests only).",
+        "ollama, local, gemini, openai, anthropic, openclaw (mock is for tests only).",
         retryable=False,
         kind="config",
     )
@@ -126,6 +150,21 @@ def get_stage_provider(stage: str) -> AIProvider:
                 ocr_model=model if stage == "ocr" else None,
                 evaluation_model=model if stage == "evaluation" else None,
             )
+        elif name == "openclaw":
+            assert_openclaw_allowed()
+            from app.ai.openclaw import OpenClawProvider
+
+            provider = OpenClawProvider(
+                ocr_model=model if stage == "ocr" else None,
+                evaluation_model=model if stage == "evaluation" else None,
+            )
+        elif name == "gemini":
+            from app.ai.gemini import GeminiProvider
+
+            provider = GeminiProvider(
+                ocr_model=model if stage == "ocr" else None,
+                evaluation_model=model if stage == "evaluation" else None,
+            )
         else:
             provider = build_provider(name, model=model)
         _stage_cache[key] = provider
@@ -150,12 +189,26 @@ def get_extraction_provider() -> AIProvider:
     global _extraction_provider
     if _extraction_provider is None:
         name = settings.rubric_extraction_provider_effective
-        model = settings.rubric_extraction_model_effective or None
-        if name == "ollama":
+        if name == "openclaw":
+            # The OpenClaw backend model comes from OPENCLAW_EXTRACTION_MODEL;
+            # RUBRIC_EXTRACTION_MODEL is an Ollama/other-provider setting.
+            assert_openclaw_allowed()
+            from app.ai.openclaw import OpenClawProvider
+
+            _extraction_provider = OpenClawProvider()
+        elif name == "gemini":
+            # Extraction uses GEMINI_MODEL; RUBRIC_EXTRACTION_MODEL's default is
+            # an Ollama model and would be wrong here.
+            from app.ai.gemini import GeminiProvider
+
+            _extraction_provider = GeminiProvider(model=settings.gemini_model)
+        elif name == "ollama":
             from app.ai.ollama import OllamaProvider
 
+            model = settings.rubric_extraction_model_effective or None
             _extraction_provider = OllamaProvider(evaluation_model=model)
         else:
+            model = settings.rubric_extraction_model_effective or None
             _extraction_provider = build_provider(name, model=model)
     return _extraction_provider
 

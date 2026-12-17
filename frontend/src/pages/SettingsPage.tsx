@@ -131,6 +131,23 @@ export function SettingsPage() {
                 fallbackStatus={settings.ai.status}
                 fallbackDetail={settings.ai.evaluation_detail}
               />
+              {settings.ai.provider === "openclaw" && settings.openclaw ? (
+                <Row
+                  label="OpenClaw agent"
+                  value={
+                    <span className="flex flex-col items-end gap-0.5">
+                      <span className="font-mono">openclaw/{settings.openclaw.agent}</span>
+                      <span className="text-[11px] text-on-surface-variant">
+                        {settings.openclaw.base_url} · demo only
+                      </span>
+                      <span className="font-mono text-[10px] text-outline">
+                        OCR {settings.openclaw.ocr_model} · eval{" "}
+                        {settings.openclaw.evaluation_model}
+                      </span>
+                    </span>
+                  }
+                />
+              ) : null}
               <Row
                 label="Rubric extraction"
                 value={

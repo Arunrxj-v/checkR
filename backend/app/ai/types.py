@@ -32,6 +32,9 @@ class OCRPageResult:
     manual_review_required: bool = False
     #: Wall-clock inference time for this page (None when not measured).
     duration_ms: int | None = None
+    #: Exact provider-reported token counts, when the provider returns them.
+    prompt_tokens: int | None = None
+    output_tokens: int | None = None
 
 
 @dataclass(slots=True)
@@ -74,6 +77,9 @@ class AnswerEvaluationResult:
     needs_human_review: bool = False
     #: Wall-clock inference time (None when not measured).
     duration_ms: int | None = None
+    #: Exact provider-reported token counts, when the provider returns them.
+    prompt_tokens: int | None = None
+    output_tokens: int | None = None
 
 
 @dataclass(slots=True)

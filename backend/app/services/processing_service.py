@@ -283,6 +283,8 @@ async def _transcribe_page(
         input_text=(previous_context or "") + f"\n[image bytes={len(image)}]",
         output_text=result.text,
         latency_ms=elapsed_ms,
+        prompt_tokens=result.prompt_tokens,
+        completion_tokens=result.output_tokens,
     )
 
     # Keep a single current OCR row per page + prompt version + model.

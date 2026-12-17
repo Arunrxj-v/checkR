@@ -188,3 +188,22 @@ Batch exceptions include a `details` object. A context-window failure uses
 ```json
 {"requested_tokens": 4390, "context_size": 4096}
 ```
+
+
+### OpenClaw demo provider
+
+`AI_PROVIDER=openclaw` is a demo-only provider. It sends OpenAI-compatible
+requests to the OpenClaw Gateway:
+
+```text
+POST {OPENCLAW_BASE_URL}/chat/completions
+Authorization: Bearer <OPENCLAW_API_KEY>
+Content-Type: application/json
+x-openclaw-model: <stage model, e.g. opencode-go/gpt-6-luna>
+
+{"model":"openclaw/checkr-worker","messages":[...],"temperature":0,"stream":false}
+```
+
+The Gateway token is operator-level, stays server-side and must remain on
+loopback/tailnet. Production startup is refused unless
+`OPENCLAW_DEMO_ONLY=true`.

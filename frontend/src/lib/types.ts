@@ -872,6 +872,14 @@ export interface AppSettings {
     confidence_high: number;
     confidence_medium: number;
   };
+  openclaw: {
+    agent: string;
+    demo_only: boolean;
+    base_url: string;
+    ocr_model: string;
+    evaluation_model: string;
+    extraction_model: string;
+  } | null;
   rubric_extraction: {
     provider: string;
     model: string;

@@ -432,7 +432,7 @@ list. Highlights:
 | `REDIS_URL` | `redis://localhost:6379/0` | Optional job wake-up signal |
 | `JWT_SECRET` | insecure default | **Must** be replaced in production (surfaced at startup) |
 | `ACCESS_TOKEN_EXPIRE_MINUTES` / `REFRESH_TOKEN_EXPIRE_DAYS` | `30` / `14` | Token lifetimes |
-| `AI_PROVIDER` | `ollama` | `ollama` \| `local` \| `gemini` \| `openai` \| `anthropic` (`mock` is for the test suite only) |
+| `AI_PROVIDER` | `ollama` | `ollama` \| `local` \| `gemini` \| `openai` \| `anthropic` \| `openclaw` (demo-only; `mock` is for the test suite only) |
 | `AI_API_KEY` | *(empty)* | Provider credential — never hard-coded |
 | `OLLAMA_BASE_URL` | `http://localhost:11434` | Ollama endpoint; compose overrides it to `http://host.docker.internal:11434` for containers |
 | `OLLAMA_OCR_MODEL` | `qwen3-vl:2b-instruct-q4_K_M` | Vision model used for handwriting OCR / answer-sheet reading |
@@ -498,6 +498,7 @@ same typed result, so the rest of the system is provider-agnostic.
 | `openai` | OpenAI chat/vision models |
 | `anthropic` | Claude models |
 | `local` | Any OpenAI-compatible endpoint via `AI_BASE_URL` (e.g. Ollama, vLLM) |
+| `openclaw` | **Demo-only** OpenClaw Gateway on loopback/tailnet; routes to an OpenCode Go model |
 
 Prompts are versioned modules under `backend/app/prompts/` — `handwriting_v3` for
 OCR plus one per answer type (`theory_v2`, `numerical_v2`, `programming_v2`,
@@ -596,6 +597,99 @@ cd frontend && npm run dev
 - **Model not installed (`model_not_installed`)**: Run `ollama list` to verify exact model tags. If missing, pull via `ollama pull <model_name>`.
 - **Model loading timeout**: On cold boot, small models take 5–15 seconds to load weights into unified memory. The Settings probe uses a 90-second timeout to accommodate initial cold-load.
 - **Inference busy (`processing`)**: CheckR serializes inference jobs so only one job runs at a time. The status will return to `Ready` automatically when the active evaluation job finishes.
+
+---
+
+## Google Gemini / Gemma 4 26B A4B (test pages only)
+
+`AI_PROVIDER=gemini` uses the Google Gemini API with `GEMINI_API_KEY`. The
+verified model ID is exactly **`gemma-4-26b-a4b-it`** (Gemma 4 26B A4B IT: 26B
+total parameters, ~4B active per token). Do not shorten it to `gemma-4-26b`.
+
+> **Data-policy warning.** This integration is for synthetic or fully
+> anonymised test pages only. The Gemini API free tier may use submitted
+> content to improve Google products. Never send real student scripts,
+> handwriting, names, roll numbers or identifiable exam data.
+
+Configuration:
+
+```bash
+AI_PROVIDER=gemini
+GEMINI_API_KEY=<key from Google AI Studio>
+GEMINI_MODEL=gemma-4-26b-a4b-it
+GEMINI_BASE_URL=https://generativelanguage.googleapis.com
+GEMINI_TIMEOUT_SECONDS=120
+GEMINI_MAX_RETRIES=4
+GEMINI_MAX_CONCURRENCY=1
+GEMINI_THINKING_LEVEL=minimal
+# Optional independent stage models (empty -> GEMINI_MODEL)
+GEMINI_OCR_MODEL=
+GEMINI_EVALUATION_MODEL=
+# Empty -> GEMINI_THINKING_LEVEL; "high" is selectable for evaluation
+GEMINI_EVALUATION_THINKING_LEVEL=
+```
+
+The key is sent only in the server-side `x-goog-api-key` header (never a URL
+query parameter, never to the frontend). Pages are sent as one JPEG per
+request, downscaled to a 1600 px long edge and quality 85; stored originals are
+never modified.
+
+Live smoke test (synthetic image only):
+
+```bash
+cd backend
+RUN_LIVE_GEMINI=1 PYTHONPATH=. pytest tests/test_gemini_integration.py -q -s
+```
+
+Unit tests use mocked HTTP and run in the normal suite:
+
+```bash
+PYTHONPATH=. pytest tests/test_gemini_provider.py -q
+```
+
+---
+
+## Demo-only OpenClaw provider
+
+`AI_PROVIDER=openclaw` routes OCR, answer evaluation and rubric extraction
+through an [OpenClaw](https://openclaw.ai) Gateway's OpenAI-compatible
+`/v1/chat/completions` endpoint. This is a **demo integration only**.
+
+> **Security caveat.** The Gateway bearer token is an *operator-level*
+> credential, not a narrow per-user scope, and each request runs as a full
+> OpenClaw agent run. Keep the Gateway on loopback/tailnet (never public),
+> keep the token server-side, rotate it after the demo, and remove the
+> provider before real exam use.
+
+Configuration (`OPENCLAW_API_KEY` is never sent to the frontend and is not
+committed):
+
+```bash
+AI_PROVIDER=openclaw
+OPENCLAW_BASE_URL=http://127.0.0.1:18789/v1   # or the tailnet address
+OPENCLAW_API_KEY=<Gateway bearer token>
+OPENCLAW_AGENT=checkr-worker
+OPENCLAW_OCR_MODEL=opencode-go/gpt-6-luna
+OPENCLAW_EVALUATION_MODEL=opencode-go/gpt-6-luna
+OPENCLAW_EXTRACTION_MODEL=opencode-go/gpt-6-luna
+OPENCLAW_TIMEOUT_SECONDS=300
+OPENCLAW_DEMO_ONLY=true
+```
+
+The OpenAI `model` field is the agent target (`openclaw/checkr-worker`); the
+backend model is selected per stage with the `x-openclaw-model` header. The
+dedicated agent should have a minimal tool profile and an `AGENTS.md` that
+forbids tools for untrusted document text. `ENVIRONMENT=production` refuses
+`AI_PROVIDER=openclaw` unless `OPENCLAW_DEMO_ONLY=true` is explicitly set.
+
+Smoke test (synthetic data only):
+
+```bash
+python scripts/checkr_openclaw_smoke.py
+```
+
+Rollback: set `AI_PROVIDER=ollama` (or another provider), recreate the backend
+and worker, and revoke/rotate the Gateway token.
 
 ---
 
@@ -741,7 +835,7 @@ and fails closed until the server has answered.
 
 ```bash
 cd backend
-.venv/bin/python -m pytest -q          # 255 passed, 2 skipped (real-model tests are opt-in)
+.venv/bin/python -m pytest -q          # 282 passed, 4 skipped (real-model tests are opt-in)
 .venv/bin/ruff check app tests         # lint (also run in CI)
 
 cd ../frontend

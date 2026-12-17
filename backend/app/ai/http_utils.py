@@ -83,9 +83,13 @@ async def post_with_retries(
     json_body: dict,
     headers: dict[str, str],
     provider_label: str,
+    max_retries: int | None = None,
 ) -> dict[str, Any]:
     """POST with bounded exponential backoff on retryable failures."""
-    attempts = max(1, settings.ai_max_retries + 1)
+    attempts = max(
+        1,
+        (settings.ai_max_retries if max_retries is None else max_retries) + 1,
+    )
     last_error: Exception | None = None
 
     for attempt in range(attempts):

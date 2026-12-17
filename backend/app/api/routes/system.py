@@ -99,16 +99,37 @@ def _failed_ai(detail: str, *, provider=None, status: str = "error") -> dict:
     failure, never with a fabricated success.
     """
     name = getattr(provider, "name", None) or settings.ai_provider
-    model = getattr(provider, "model", None) or (
-        settings.ollama_model if name == "ollama" else settings.ai_model
-    )
+    if name == "openclaw":
+        model = getattr(provider, "model", None) or settings.openclaw_evaluation_model
+    elif name == "gemini":
+        model = getattr(provider, "model", None) or settings.gemini_model
+    else:
+        model = getattr(provider, "model", None) or (
+            settings.ollama_model if name == "ollama" else settings.ai_model
+        )
     payload = {
         "provider": name,
         "provider_display_name": "Ollama Local AI" if name == "ollama" else name,
         "model": model,
         "display_name": (f"{model} · Local" if model else name),
-        "ocr_model": settings.ocr_model if name == "ollama" else model,
-        "evaluation_model": settings.evaluation_model if name == "ollama" else model,
+        "ocr_model": (
+            settings.ocr_model
+            if name == "ollama"
+            else settings.openclaw_ocr_model
+            if name == "openclaw"
+            else settings.gemini_ocr_model_effective
+            if name == "gemini"
+            else model
+        ),
+        "evaluation_model": (
+            settings.evaluation_model
+            if name == "ollama"
+            else settings.openclaw_evaluation_model
+            if name == "openclaw"
+            else settings.gemini_evaluation_model_effective
+            if name == "gemini"
+            else model
+        ),
         "is_mock": False,
         "base_url": settings.ollama_base_url if name == "ollama" else "",
         "status": status,
@@ -294,6 +315,18 @@ async def get_settings(user: CurrentUser, db: DbSession) -> dict:
             "confidence_high": settings.ai_confidence_high,
             "confidence_medium": settings.ai_confidence_medium,
         },
+        "openclaw": (
+            {
+                "agent": settings.openclaw_agent,
+                "demo_only": settings.openclaw_demo_only,
+                "base_url": settings.openclaw_base_url,
+                "ocr_model": settings.openclaw_ocr_model,
+                "evaluation_model": settings.openclaw_evaluation_model,
+                "extraction_model": settings.openclaw_extraction_model,
+            }
+            if settings.openclaw_api_key
+            else None
+        ),
         "rubric_extraction": {
             "provider": settings.rubric_extraction_provider_effective,
             "model": settings.rubric_extraction_model_effective,

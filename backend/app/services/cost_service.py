@@ -168,9 +168,18 @@ async def record_usage(
     output_text: str | None = None,
     latency_ms: int | None = None,
     status: str = "succeeded",
+    prompt_tokens: int | None = None,
+    completion_tokens: int | None = None,
 ) -> ProviderUsage:
-    input_tokens = _tokens(input_text)
-    output_tokens = _tokens(output_text)
+    # Exact provider-reported counts win over the character-based estimate.
+    input_tokens = (
+        int(prompt_tokens) if prompt_tokens is not None else _tokens(input_text)
+    )
+    output_tokens = (
+        int(completion_tokens)
+        if completion_tokens is not None
+        else _tokens(output_text)
+    )
     estimated = _cost(input_tokens, output_tokens)
     usage = ProviderUsage(
         institution_id=None,

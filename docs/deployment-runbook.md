@@ -13,7 +13,7 @@ the Docker daemon is unavailable. Anything not observed is called out.
   then `b7c1e9a4d2f0` (rubric-extraction staging and source references), then
   `f4b7c2d91e60` (tenancy, rubric versions, batches, assignments, publication
   and usage ledgers), then `c9f1d2a74b08`.
-- Backend tests: `255 passed, 2 skipped` with
+- Backend tests: `282 passed, 4 skipped` with
   `PYTHONPATH=. pytest -q` (the two skips are opt-in Ollama/real-provider
   integration tests).
 - Ruff: `ruff check .` clean, including the Alembic migrations.

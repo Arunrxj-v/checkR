@@ -16,7 +16,9 @@ from pydantic_settings import BaseSettings, SettingsConfigDict
 
 BASE_DIR = Path(__file__).resolve().parent.parent.parent  # backend/
 
-AIProviderName = Literal["mock", "ollama", "gemini", "openai", "anthropic", "local"]
+AIProviderName = Literal[
+    "mock", "ollama", "gemini", "openai", "anthropic", "local", "openclaw"
+]
 StorageProviderName = Literal["local", "s3"]
 Environment = Literal["development", "production", "test"]
 
@@ -95,6 +97,37 @@ class Settings(BaseSettings):
     #: Unload models at stage boundaries (OCR done / evaluation done) so only
     #: one of the two models is ever resident on an 8 GB machine.
     ollama_unload_after_stage: bool = True
+
+    # --- Gemini (Google AI Studio / Gemini API) ---
+    gemini_api_key: str = ""
+    gemini_model: str = "gemma-4-26b-a4b-it"
+    gemini_base_url: str = "https://generativelanguage.googleapis.com"
+    gemini_timeout_seconds: int = 120
+    gemini_max_retries: int = 4
+    gemini_max_concurrency: int = 1
+    #: Thinking is enabled by default for Gemma 4. ``minimal`` keeps structured
+    #: OCR/extraction cheap; set ``high`` for evaluation if benchmarks justify.
+    gemini_thinking_level: str = "minimal"
+    #: Optional stage overrides. Empty falls back to ``gemini_model``.
+    gemini_ocr_model: str = ""
+    gemini_evaluation_model: str = ""
+    #: Empty means "use gemini_thinking_level" for evaluation too.
+    gemini_evaluation_thinking_level: str = ""
+
+    # --- OpenClaw Gateway (demo integration) ---
+    #: OpenAI-compatible Gateway base. Keep the Gateway on loopback/tailnet;
+    #: its bearer token is operator-level, not a per-user credential.
+    openclaw_base_url: str = "http://127.0.0.1:18789/v1"
+    openclaw_api_key: str = ""
+    #: Agent target sent as the OpenAI ``model`` (``openclaw/<agent>``).
+    openclaw_agent: str = "checkr-worker"
+    #: Backend models selected through ``x-openclaw-model`` per stage.
+    openclaw_ocr_model: str = "opencode-go/gpt-6-luna"
+    openclaw_evaluation_model: str = "opencode-go/gpt-6-luna"
+    openclaw_extraction_model: str = "opencode-go/gpt-6-luna"
+    openclaw_timeout_seconds: int = 300
+    #: Must be explicitly true to run the demo provider in production.
+    openclaw_demo_only: bool = False
 
     # --- Rubric extraction (dedicated model) ---
     #: Optional provider override. Empty means "use AI_PROVIDER". Extraction
@@ -183,6 +216,14 @@ class Settings(BaseSettings):
         return self.ollama_evaluation_model or self.ollama_model
 
     @property
+    def gemini_ocr_model_effective(self) -> str:
+        return self.gemini_ocr_model or self.gemini_model
+
+    @property
+    def gemini_evaluation_model_effective(self) -> str:
+        return self.gemini_evaluation_model or self.gemini_model
+
+    @property
     def rubric_extraction_provider_effective(self) -> str:
         """Provider for extraction; empty means the application provider."""
         return self.rubric_extraction_provider or self.ai_provider
@@ -222,6 +263,22 @@ class Settings(BaseSettings):
             and not self.ai_api_key
         ):
             out.append(f"AI_PROVIDER={self.ai_provider} but AI_API_KEY is empty.")
+        if self.ai_provider == "gemini" and not self.gemini_api_key:
+            out.append(
+                "AI_PROVIDER=gemini but GEMINI_API_KEY is empty; Gemini calls "
+                "will fail."
+            )
+        if self.ai_provider == "openclaw":
+            out.append(
+                "OpenClaw demo provider enabled: operator-level token; not for "
+                "real student data."
+            )
+            if self.is_production and not self.openclaw_demo_only:
+                out.append(
+                    "AI_PROVIDER=openclaw in production requires "
+                    "OPENCLAW_DEMO_ONLY=true to acknowledge the demo-only, "
+                    "operator-level token."
+                )
         if self.ai_provider == "mock" and not self.is_testing:
             out.append(
                 "AI_PROVIDER=mock is only allowed in the test suite "

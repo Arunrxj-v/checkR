@@ -7,7 +7,7 @@ Target ADR: `docs/target-architecture.md`. API contract: `docs/api-contracts.md`
 
 | Check | Baseline | Final |
 | --- | --- | --- |
-| Backend tests | 208 passed, 2 skipped (needs `PYTHONPATH=.`) | **255 passed, 2 skipped** |
+| Backend tests | 208 passed, 2 skipped (needs `PYTHONPATH=.`) | **282 passed, 4 skipped** |
 | Backend lint | `ruff check app tests` clean | **clean** |
 | Alembic | head `c9f1d2a74b08` | head `d4e9a2b7c1f3` |
 | Frontend tests | 41 passed | **78 passed** |
@@ -19,7 +19,7 @@ Commands run from the repository root:
 
 ```bash
 cd backend && source .venv/bin/activate
-PYTHONPATH=. pytest -q                 # 255 passed, 2 skipped
+PYTHONPATH=. pytest -q                 # 282 passed, 4 skipped
 ruff check app tests                   # All checks passed
 
 cd ../frontend
@@ -44,7 +44,7 @@ extraction below; no benchmark, OCR accuracy or scanned-paper reliability claim
 is made.
 
 The baseline claim of “210 backend tests” is slightly off: the actual baseline
-was 208 passed + 2 skipped. After adding the workflow, hardening, rubric-extraction and 8B-extraction suites and removing the demo-seed tests, the final suite is 255 passed + 2 skipped.
+was 208 passed + 2 skipped. After adding the workflow, hardening, rubric-extraction and 8B-extraction suites and removing the demo-seed tests, the final suite is 282 passed + 4 skipped.
 
 ## 2. What was implemented
 
@@ -164,6 +164,90 @@ stage (stage-specific context or lower image resolution) rather than the global
   script is excluded while `ready_for_review`/`teacher_review` scripts remain
   visible. Added a regression test with one exception script and one ready
   script.
+
+#### Demo-only OpenClaw Gateway provider
+
+- Added the `openclaw` provider (`backend/app/ai/openclaw.py`) for the
+  OpenClaw Gateway's OpenAI-compatible `/v1/chat/completions` surface. It is a
+  demo integration, not a production provider.
+- The OpenAI `model` field is the agent target (`openclaw/checkr-worker`);
+  `x-openclaw-model` selects the per-stage backend model
+  (`OPENCLAW_OCR_MODEL`, `OPENCLAW_EVALUATION_MODEL`,
+  `OPENCLAW_EXTRACTION_MODEL`, all `opencode-go/gpt-6-luna` in the demo).
+- OCR sends exactly one page image per request as an `image_url` data URL.
+  Evaluation and rubric extraction are text-only. Responses may be a string or
+  an array of text parts; fences are stripped and invalid JSON reports the
+  first 500 characters. Tool calls or empty content fail clearly.
+- Configuration: `OPENCLAW_BASE_URL`, `OPENCLAW_API_KEY`, `OPENCLAW_AGENT`,
+  the three model keys, `OPENCLAW_TIMEOUT_SECONDS`, `OPENCLAW_DEMO_ONLY`.
+  The token stays server-side and is never exposed to the frontend.
+- `AI_PROVIDER=openclaw` in production is refused unless
+  `OPENCLAW_DEMO_ONLY=true`; the setting also emits the startup warning
+  "OpenClaw demo provider enabled: operator-level token; not for real student
+  data."
+- Added `scripts/checkr_openclaw_smoke.py` (models, text prompt, synthetic OCR
+  page) and `backend/tests/test_openclaw_provider.py` (wire contract, stage
+  models, one-image OCR, parsing, missing config, production refusal,
+  HTTP 500/timeout with no mock fallback, tool-call rejection).
+- On hplap: enabled `gateway.http.endpoints.chatCompletions`, created the
+  `checkr-worker` agent on `opencode-go/gpt-6-luna`, set its tool profile to
+  `minimal`, and added an AGENTS.md forbidding tools for untrusted document
+  text.
+
+Real demo run (synthetic answer sheet, no student data): OCR returned the page
+text with confidence 0.99 in 7.4 s; Q1 was evaluated 5/5 across five criteria
+and Q2 2/2 across two criteria, all recorded as `provider=openclaw`,
+`model=opencode-go/gpt-6-luna`. The app was then restored to
+`AI_PROVIDER=ollama`. No checkr-worker tool calls appear in the Gateway logs.
+
+#### Gemini / Gemma 4 26B A4B provider
+
+- Extended the existing `GeminiProvider` (no duplicate) to use
+  `GEMINI_API_KEY` in the `x-goog-api-key` header instead of a `?key=` URL,
+  with `GEMINI_MODEL`, `GEMINI_BASE_URL`, timeout, retries, concurrency and
+  thinking-level settings.
+- Verified via `ListModels`: `gemma-4-26b-a4b-it` exists with 262,144 input and
+  32,768 output tokens, `generateContent` + `countTokens`, thinking enabled.
+  Image input, `responseMimeType=application/json` and `responseSchema` were
+  confirmed with live probes.
+- Images are sent one page per request as JPEG at a 1600 px long edge,
+  quality 85; the stored original/derivative is never modified. Inline image
+  and total request caps fail the page cleanly.
+- Retries only 429/5xx, with jitter, exponential backoff and `Retry-After`.
+  400/401/403/404 are permanent typed errors. Persistent 429/5xx raises a
+  retryable error so the batch pauses instead of hanging.
+- JSON output is parsed defensively and validated with the existing Pydantic
+  schemas, with one repair attempt. Malformed output reports the first 500
+  characters.
+- Provider-reported prompt/output token counts are persisted through the
+  existing `provider_usage` ledger (no migration).
+- Added `backend/tests/test_gemini_provider.py` (mocked HTTP) and the opt-in
+  `backend/tests/test_gemini_integration.py` (`RUN_LIVE_GEMINI=1`).
+- Live OCR smoke: `CHECKR GEMMA4 OK` recognised in 20.9 s with 1319 prompt and
+  231 output tokens. A live rubric JSON call was blocked by repeated API 503
+  responses on the first attempt and is retried rather than silently passed.
+
+Benchmark gate (synthetic pages, same fixture; the default was **not**
+changed):
+
+| Metric | Gemini `gemma-4-26b-a4b-it` | Ollama `qwen3-vl` + `qwen2.5:1.5b` |
+| --- | --- | --- |
+| OCR pages | 10 requested, 9 ok | 3 requested, 3 ok |
+| Character error rate | 0.000 | 0.000 |
+| Exact-match rate | 90% (9/10) | 100% (3/3) |
+| Schema-valid JSON | 90% | 100% |
+| OCR latency p50 / p95 | 58.6 s / 101.0 s | 109.5 s / 113.5 s |
+| Tokens per page | 1044 | not reported by Ollama |
+| Rubric marks awarded | 5/5 | 1/5 |
+| Criterion agreement | 2/5 (0.4) | — |
+| Failures | one 120 s timeout | none |
+
+The sample sizes differ (10 vs 3 pages) and the fixture is synthetic, so this
+is directional, not a final benchmark. Gemma matched the OCR accuracy on
+successful pages, ran roughly twice as fast, and produced a much better rubric
+evaluation; it also hit one timeout and repeated 503s. Because the comparison
+is incomplete and the default is already the Ollama path, `AI_PROVIDER`
+remains `ollama` and Gemma stays selectable via `AI_PROVIDER=gemini`.
 
 ### Teacher review and results
 

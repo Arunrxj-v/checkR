@@ -34,6 +34,12 @@ async def lifespan(app: FastAPI):
     for warning in settings.warnings():
         logger.warning("Configuration: %s", warning)
 
+    # The OpenClaw demo provider is refused in production unless explicitly
+    # acknowledged; this must stop startup, not merely warn.
+    from app.ai.factory import assert_openclaw_allowed
+
+    assert_openclaw_allowed()
+
     # Verify local inference before any job can be queued. A failure here is
     # reported loudly (never silently degraded to another provider) but does
     # not block startup: uploads are rejected at processing time with the same
